@@ -81,7 +81,8 @@ def main() -> int:
 
     print('\n=== 5. 与机器无关的参数 ===')
     for key in ('device', 'canvas_px', 'margin_ratio', 'wall_thickness_mm',
-                'simplify_tol_mm', 'timeout_s', 'keep_workdir', 'keep_labels'):
+                'max_extend_ratio', 'simplify_tol_mm', 'apply_shape_filter',
+                'timeout_s', 'keep_workdir', 'keep_labels'):
         print('  %-18s: %r' % (key, getattr(ex, key)))
 
     print('\n=== 6. 可视化契约（plot_floor_plan 解包 4 项）===')
@@ -105,10 +106,13 @@ def main() -> int:
         print(BAD + '缺少 %s' % ', '.join(missing))
     else:
         print(OK + '8 个共享参数齐全')
-        print('   过滤阈值: min_area=%.0f mm²  erode=%.0f mm  min_width=%.0f mm'
-              % (ex.shape_filter_params['min_area_mm2'],
-                 ex.shape_filter_params['erode_mm'],
-                 ex.shape_filter_params['min_width_mm']))
+        if getattr(ex, 'apply_shape_filter', False):
+            print('   过滤阈值(已启用): min_area=%.0f mm^2  erode=%.0f mm  min_width=%.0f mm'
+                  % (ex.shape_filter_params['min_area_mm2'],
+                     ex.shape_filter_params['erode_mm'],
+                     ex.shape_filter_params['min_width_mm']))
+        else:
+            print('   [ok] 后处理未启用几何过滤（忠实呈现；参数仍被接收但不起作用）')
 
     print('\n=== 8. algorithm_params 在运行期切换算法时仍然生效 ===')
     print('  settings.yaml 的默认算法是 %r，但 CLI/Web UI 可以改用别的；'

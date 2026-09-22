@@ -157,6 +157,7 @@ def build_spec(sample_id: str, walls: Sequence[Any], doors: Sequence[Any],
                windows: Sequence[Any], dataset_dir: str, work_dir: str,
                split: str = 'val', canvas_px: int = CANVAS_PX,
                margin_ratio: float = 0.08, wall_thickness_mm: float = 0.0,
+               max_extend_ratio: float = 3.0,
                transform: CanvasTransform | None = None) -> dict[str, Any]:
     """Assemble the JSON spec for ``vecfloorseg/build_dataset.py``.
 
@@ -191,5 +192,10 @@ def build_spec(sample_id: str, walls: Sequence[Any], doors: Sequence[Any],
         'windows_px': [[list(map(float, p)) for p in ring] for ring in windows_px],
         'dataset_dir': dataset_dir,
         'work_dir': work_dir,
+        #: 见 ``build_dataset.MAX_EXTEND_RATIO``：延长不得超过自身边长的这么多倍。
+        #: 取作者的 ``EXTEND_UPPER_BOUND`` 原值 3 —— 延长线在 ``graphCrune`` 里是区域
+        #: 生长的屏障，直接决定候选房间面的粒度；39 张实测 3.0 的覆盖率/一对一率都优于
+        #: 早期的 1.5（那个值是按墨迹占比眼选的，后来证明是错的）。
+        'max_extend_ratio': float(max_extend_ratio),
         'transform': transform.to_dict(),
     }

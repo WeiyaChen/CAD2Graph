@@ -46,7 +46,16 @@ def plot_floor_plan(extractor, room_results, save_dir, filename):
     # ------------------------------------------
     # CDT 会提供三角网，其他算法（如 RGP）可能没有，标题据此自适应
     view_kind = "Mesh" if triangles is not None and len(triangles) > 0 else "Geometry"
-    ax1.set_title(f"Algorithm View: {view_kind} & Detected Walls\n(Virtual Walls: {len(virtual_walls)})", fontsize=14)
+    # 算法可以用这三个类属性自定义左图的说法（不设则保持 CDT/RGP 的原样）：
+    #   wall_view_title    左图上的黑线画的是谁的墙
+    #   virtual_wall_label 红线的名字
+    #   uses_virtual_walls 没有红线时要不要打印 "No Virtual Walls Detected!"
+    #       —— VecFloorSeg 的红线是它自带的封缝延长线，没有红线是“正常地没延长”，
+    #          不是“什么都没检测到”，所以那句话对它没有意义。
+    wall_title = getattr(extractor, 'wall_view_title', 'Detected Walls')
+    red_label = getattr(extractor, 'virtual_wall_label', 'Detected Virtual Wall')
+    ax1.set_title(f"Algorithm View: {view_kind} & {wall_title}\n({red_label}: {len(virtual_walls)})",
+                  fontsize=14)
 
     # A. 画背景三角网 (灰色细线)
     if triangles is not None and len(triangles) > 0:
@@ -58,13 +67,15 @@ def plot_floor_plan(extractor, room_results, save_dir, filename):
         x, y = line.xy
         ax1.plot(x, y, color='black', linewidth=2.0, alpha=0.8, zorder=10, label='Real Wall')
 
-    # C. 画识别出的虚拟阻断线 (红色粗虚线)
+    # C. 画算法自己加出来的阻断线（红色虚线）
+    red_lw = float(getattr(extractor, 'virtual_wall_linewidth', 3.0))
     if virtual_walls:
         for i, line in enumerate(virtual_walls):
             x, y = line.xy
-            label = 'Detected Virtual Wall' if i == 0 else "_nolegend_"
-            ax1.plot(x, y, color='red', linewidth=3.0, linestyle='--', zorder=20, label=label)
-    else:
+            label = red_label if i == 0 else "_nolegend_"
+            ax1.plot(x, y, color='red', linewidth=red_lw, linestyle='--',
+                     alpha=0.9, zorder=20, label=label)
+    elif getattr(extractor, 'uses_virtual_walls', True):
         ax1.text(0.5, 0.5, "No Virtual Walls Detected!", transform=ax1.transAxes,
                  ha='center', color='red', fontsize=12, fontweight='bold')
 

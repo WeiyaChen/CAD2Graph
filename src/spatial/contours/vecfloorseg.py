@@ -52,7 +52,11 @@ from ..registry import CONTOUR_EXTRACTORS
 
 __all__ = ['VecFloorSegContourExtractor']
 
-# 与 CDT 一致的构造参数名（见 contracts/registry 的合并机制）
+# 与 CDT 一致的构造参数名（见 contracts/registry 的合并机制）。
+# ⚠️ 这 8 个参数**必须存在**（`DEFAULT_CONTOUR_PARAMS` 恒被合进来），但本算法的
+# 后处理默认**不会用它们**：形状过滤是给 CDT/RGP 的启发式（判断"墙腔/墙缝伪多边形"），
+# 拿它去删 VecFloorSeg 的输出等于替模型改结论，会丢掉模型认对的小房间与窄走廊。
+# 要让它们生效，显式设 `apply_shape_filter: true`。
 _SHARED_PARAMS: dict[str, float] = {
     'min_area_mm2': 2000000.0,
     'erode_mm': 250.0,
@@ -65,12 +69,48 @@ _SHARED_PARAMS: dict[str, float] = {
 }
 
 
+def _extension_lines(table: Any, to_mm: Any) -> list[Any]:
+    """把 ``triangles.npz`` 里的封缝延长线还原成 mm 空间的 ``LineString``。
+
+    只用于可视化（左图红色虚线）。返回空列表 = 算法没加任何延长线（例如
+    ``max_extend_ratio=0``），此时左图不应再打印那句误导性的占位文字。
+    """
+    try:
+        from shapely.geometry import LineString
+    except Exception:                                  # shapely 缺失时静默降级
+        return []
+    segs = getattr(table, 'extension_segments', None)
+    if segs is None or len(segs) == 0:
+        return []
+    verts = table.vertices / float(table.scale_coeff)   # 作者坐标(×50) -> 像素
+    out = []
+    for a, b in segs:
+        ia, ib = int(a), int(b)
+        if not (0 <= ia < len(verts) and 0 <= ib < len(verts)):
+            continue
+        x1, y1 = to_mm(float(verts[ia, 0]), float(verts[ia, 1]))
+        x2, y2 = to_mm(float(verts[ib, 0]), float(verts[ib, 1]))
+        if x1 == x2 and y1 == y2:
+            continue
+        out.append(LineString([(x1, y1), (x2, y2)]))
+    return out
+
+
 @CONTOUR_EXTRACTORS.register('VecFloorSeg', aliases=('VFS', 'VECTORFLOORSEG'))
 class VecFloorSegContourExtractor(ISpatialContourExtractor):
     """用 VecFloorSeg（两流图注意力网络）预测房间轮廓。"""
 
     name = 'VecFloorSeg'
     visualization_suffix = 'vecfloorseg'
+
+    #: 左图的标题/图例名。本算法没有 CDT/RGP 那种“门窗虚拟封口边”概念，但它自己
+    #: 会合成**封缝延长线**（``extendCornerWall``）——语义等价：都是算法自己加出来、
+    #: 用来把墙之间的开口堵上的线。把它画在左图上，就既有正经内容可看，也不必再用
+    #: 那句毫无意义的 "No Virtual Walls Detected!" 占位。
+    wall_view_title = 'Input Walls'
+    virtual_wall_label = 'Extension Line (gap seal)'
+    uses_virtual_walls = False
+    virtual_wall_linewidth = 1.2
 
     def __init__(
         self,
@@ -91,8 +131,10 @@ class VecFloorSegContourExtractor(ISpatialContourExtractor):
         canvas_px: int = 512,
         margin_ratio: float = 0.08,
         wall_thickness_mm: float = 0.0,
+        max_extend_ratio: float = 3.0,
         simplify_tol_mm: float = 0.0,
         keep_labels: Sequence[int] | None = None,
+        apply_shape_filter: bool = False,
         work_root: str | None = None,
         keep_workdir: bool = False,
         timeout_s: int = 1800,
@@ -111,8 +153,16 @@ class VecFloorSegContourExtractor(ISpatialContourExtractor):
         self.canvas_px = int(canvas_px)
         self.margin_ratio = float(margin_ratio)
         self.wall_thickness_mm = float(wall_thickness_mm)
+        #: 延长不得超过自身边长的这么多倍（作者的 ``EXTEND_UPPER_BOUND``）。延长线在
+        #: ``graphCrune`` 里是区域生长的屏障，直接决定候选房间面的粒度；39 张实测
+        #: 3.0 的覆盖率/一对一率都优于早期按墨迹眼选的 1.5。``0`` = 不做延长。
+        self.max_extend_ratio = float(max_extend_ratio)
         self.simplify_tol_mm = float(simplify_tol_mm)
         self.keep_labels = list(keep_labels) if keep_labels else None
+        #: 是否套用 CDT/RGP 那套形状门槛（面积/净宽/紧凑度）。**默认关**。
+        #: 后处理的职责是"把模型认出来的东西如实画出来"，而过滤器是
+        #: "把不好看的丢掉"——后者会静默吃掉模型认对的小房间、窄走廊。
+        self.apply_shape_filter = bool(apply_shape_filter)
         self.work_root = work_root
         self.keep_workdir = bool(keep_workdir)
         self.timeout_s = int(timeout_s)
@@ -177,6 +227,7 @@ class VecFloorSegContourExtractor(ISpatialContourExtractor):
                 dataset_dir=dataset_dir, work_dir=work, split='val',
                 canvas_px=self.canvas_px, margin_ratio=self.margin_ratio,
                 wall_thickness_mm=self.wall_thickness_mm,
+                max_extend_ratio=self.max_extend_ratio,
             )
             result = vfs_runner.run_adapter(
                 spec, python_exe=self.python_exe, checkpoint=self.checkpoint,
@@ -190,9 +241,13 @@ class VecFloorSegContourExtractor(ISpatialContourExtractor):
             contours, tri_px = vfs_post.regions_to_contours(
                 table, pred, result.transform,
                 keep_labels=self.keep_labels,
+                # 默认 min_area=0 / shape_filter=None / 不简化：模型说哪些区域是空间，
+                # 就原样输出哪些多边形。只有显式 apply_shape_filter 才走 CDT/RGP 的门槛。
+                min_area_mm2=(self.min_area_mm2 if self.apply_shape_filter else 0.0),
                 simplify_tol_mm=self.simplify_tol_mm,
                 # from_params 会忽略它不认识的共享参数键（virtual_blocker_*）
-                shape_filter=SpaceShapeFilter.from_params(self.shape_filter_params),
+                shape_filter=(SpaceShapeFilter.from_params(self.shape_filter_params)
+                              if self.apply_shape_filter else None),
             )
 
             # 可视化：第三项恒为 None（无网格可画，与 RGP 一致），
@@ -200,7 +255,7 @@ class VecFloorSegContourExtractor(ISpatialContourExtractor):
             centroids_px = tri_px.mean(axis=1)
             to_mm = vfs_post._make_to_mm(result.transform)
             points_mm = [to_mm(float(x), float(y)) for x, y in centroids_px]
-            self._viz = (list(walls), [], None, points_mm)
+            self._viz = (list(walls), _extension_lines(table, to_mm), None, points_mm)
             counts: dict[int, int] = {}
             for lb in pred:
                 counts[int(lb)] = counts.get(int(lb), 0) + 1
