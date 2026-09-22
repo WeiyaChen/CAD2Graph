@@ -792,6 +792,7 @@ per-class F1 breakdown are in [docs/benchmark_protocol.md](docs/benchmark_protoc
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `CDT` | 1205 | 0.629 | 0.547 | 0.483 | **0.860** |
 | `RGP` | 1606 | **0.838** | **0.656** | **0.545** | 0.754 |
+| `VecFloorSeg` | 1528 | 0.797 | 0.470 | 0.330 | 0.622 |
 
 | Task 2 · type (on GT contours) | accuracy | coverage | MacroF1 | WeightedF1 |
 | --- | ---: | ---: | ---: | ---: |
@@ -804,12 +805,12 @@ per-class F1 breakdown are in [docs/benchmark_protocol.md](docs/benchmark_protoc
 | `CDT` + `LLMMultiStage` | 0.704 | 0.736 | **0.518** | **0.498** |
 | `RGP` + `LLMMultiStage` | **0.722** | 0.714 | 0.516 | 0.518 |
 | **`RGP` + `SAGEE`** | 0.656 | **0.761** | **0.500** | 0.330 |
+| `VecFloorSeg` + `LLMMultiStage` | 0.689 | 0.583 | 0.402 | 0.405 |
 | `CDT` + `SAGEE` | 0.548 | 0.637 | 0.349 | 0.223 |
 | `RGP` + `TextMatching` | 0.656 | 0.465 | 0.305 | 0.307 |
 | `CDT` + `TextMatching` | 0.548 | 0.469 | 0.257 | 0.232 |
-| `VecFloorSeg` + `LLMMultiStage` | 0.089 | 0.341 | 0.030 | 0.026 |
-| `VecFloorSeg` + `SAGEE` | 0.013 | 0.333 | 0.004 | 0.003 |
-| `VecFloorSeg` + `TextMatching` | 0.013 | 0.250 | 0.003 | 0.007 |
+| `VecFloorSeg` + `SAGEE` | 0.470 | 0.444 | 0.209 | 0.132 |
+| `VecFloorSeg` + `TextMatching` | 0.470 | 0.406 | 0.191 | 0.212 |
 
 CDT and RGP are a **trade-off, not a ranking**: CDT gets the shapes right (mIoU +10.6
 points) while RGP finds more of the rooms (coverage +10.9 points, one-to-one +6.2). Which
@@ -817,6 +818,43 @@ one to pick depends on whether the downstream stage fears *missing a space* or *
 shape wrong*. Likewise, `SAGEE` wins on accuracy but loses on macro-F1 because it is weak
 on rare classes, while `LLMMultiStage` is the other way round — they are complementary,
 not competing.
+
+`VecFloorSeg` is a **third, independent point**: it now produces 1528 spaces — a count ratio
+of 0.797, within reach of RGP's 0.838 — and coverage 0.470, about four fifths of CDT's 0.547.
+What it does *not* match is boundary quality: mIoU 0.622 sits 23.8 points below CDT and 13.2
+below RGP, and its area MAE (9.02 m²) is ~2.6× theirs. In short, the neural baseline now
+**finds about as many rooms as the rule-based ones, but gets their shape and scale less
+accurately**.
+
+> ★ **These three `VecFloorSeg` rows have been corrected twice, and neither time was the
+> model's fault.**
+>
+> **Round 1 — two adapter bugs** (coverage 0.013 → 0.325, mIoU 0.074 → 0.751): the docs had
+> blamed the checkpoint ("`best` is epoch 1, undertrained"). Actually the adapter was feeding
+> the model an input that did not match its training distribution. Every door/window quad was
+> silently dropped (shapely rings are closed, so a `len(ids) == 4` test never fired → the
+> graph had *no door/window edges at all*), and the wall extension had no bound (the author's
+> own `EXTEND_UPPER_BOUND = 3` is commented out in the vendored source).
+>
+> **Round 2 — stop letting post-processing paper over the model, and re-tune** (coverage
+> 0.325 → 0.470, mIoU 0.751 → 0.622): the output bridge was applying CDT/RGP's
+> `SpaceShapeFilter` (`<2 m²`, vanished under a 250 mm erosion, short side `<600 mm`,
+> compactness/solidity) plus a `min_area_mm2 = 2 m²` gate — deleting small rooms and narrow
+> corridors the model had recognised correctly — and its instance label set omitted
+> `Outdoor(1)`, silently discarding outdoor/balcony spaces. Both are now faithful by default
+> (`apply_shape_filter: false`; instance set = the author's own
+> `{1,3,4,5,6,7,9,10,11}`). The door/window slot direction was also reversed (the author
+> ships `<g id="Window">` in `primitiveDoors`, so `DOORTYPE(2)` means *window*), and
+> `max_extend_ratio` went back to the author's 3.0 — **measured, not eyeballed**: 3.0 gives
+> coverage 0.470 / one-to-one 0.330 versus 0.414 / 0.302 for 1.5. The earlier "1.5 is better"
+> call came from an *ink-coverage* visual metric, which turned out to mislead.
+>
+> ⚠️ **mIoU falling from 0.751 to 0.622 is not a regression — it is the end of the
+> whitewash.** The marginal contours the shape filter used to delete were low quality; once
+> they count, the mean drops — but coverage gains 14.5 points and one-to-one 6.1. For a
+> *space extraction* method the room-level figures (coverage, one-to-one) are what feeds the
+> end-to-end number; mIoU only says how nice the surviving shapes look. See
+> [docs/benchmark_protocol.md](docs/benchmark_protocol.md) §7.1.
 
 In the cascade, **`RGP` + `SAGEE` is the best value pick**: 0.500 against 0.518 for the
 top cell, without any LLM (local numpy forward pass, no API cost, offline). And note that

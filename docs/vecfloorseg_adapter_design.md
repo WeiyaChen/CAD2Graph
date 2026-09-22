@@ -1,7 +1,9 @@
 # VecFloorSeg 适配层设计（CAD2Graph → 房间轮廓）
 
-> 状态：**已全部实现并已进入基准矩阵**（阶段 A–D 完成；阶段 E 拿到了实测数字，结论是
-> "权重欠训练"而不是适配层有问题，见 §5 与 §6.5）。
+> 状态：**已全部实现，实测可用**（阶段 A–E 已完成，见 §5 与 §6.5）。
+> ⚠️ §6.5 记录了**曾经严重打压这个 baseline** 的适配层问题：两个输入 bug（门窗四边形
+> 全丢、延长线无上界）+ 三处后续修正（后处理过滤、门窗槽位方向、延长上界定参）。
+> 任务 1 覆盖率 0.013 → 0.470；mIoU 0.074 → 0.751 → 0.622（最后一步是**停止粉饰**）。
 > 本文档记录的是**经源码逐行验证**的事实，不是推测。
 > 相关：`docs/vecfloorseg_baseline_plan.md`（环境/训练方案 §7–§11）、`scripts/setup_vecfloorseg_server.sh`。
 
@@ -146,7 +148,7 @@ CAD2Graph (cadruler)
 | **B** | `runner.py`（临时数据集 + `--eval` 子进程 + 读 `val_result.pkl`） | 用本地 1-epoch ckpt 跑出 400 维预测 | ✅ 已完成 |
 | **C** | `postprocess.py`（pred+merge2tri+三角形表 → mm 多边形） | 在作者 CUBI 样本上叠加可视化，形状合理 | ✅ 已完成 |
 | **D** | `contours/vecfloorseg.py` + 注册 + `settings.yaml` | `spatial.contour.algorithm: VecFloorSeg` 走通，产出 `<drawing>_vecfloorseg.png` | ✅ 已完成 |
-| **E** | 精度调优（图像外观、画布留白比例、门窗槽位、`extendCornerWall` 参数） | 与 CDT/RGP 横向对比 | ⚠️ 已对比，**数字很差，根因是权重欠训练**（§6.5） |
+| **E** | 精度调优（图像外观、画布留白比例、门窗槽位、`extendCornerWall` 参数） | 与 CDT/RGP 横向对比 | ✅ 已对比：覆盖率 **0.470** / 一对一率 **0.330** / mIoU 0.622（§6.5） |
 
 > ⚠️ **前置依赖**：`build_dataset.py` 需要 `triangle`（`tr.triangulate`）。服务器上的 `setup_vecfloorseg_server.sh` 默认**不装**它（它只在 `--with-preproc-deps` 里）——适配层跑之前要补：`pip install -i <mirror> "triangle==20220202"`。
 
@@ -164,6 +166,12 @@ CAD2Graph (cadruler)
 ✅ Spatial reconstruction visualization saved to: output/viz/2suite (1)_vecfloorseg.png
 🎨 Rendering graph: N spaces, 22 doors, 90 functional elements
 ```
+
+> ⚠️ 这段日志与下表的轮廓数是**修 bug 之前**的（适配器当时丢了全部门窗边、
+> 延长线也没有上界，所以 region/轮廓数都偏）。修好后同一类图纸的数字会变 —— 例如
+> `2suite (3)` 从“1 条轮廓”变成 **10 个房间**。本节保留作为**当时的 I/O 契约验证记录**：
+> 它证明的是“坐标往返正确、整条流水线跑得通”，这一点与那两个 bug 无关。
+> **当前数字请看 §6.5。**
 整条流水线（元素提取 → 拓扑 → VecFloorSeg 轮廓 → 语义富化 → JSON-LD → 可视化）无报错。
 
 **坐标往返正确**：输出轮廓的 `geo:asWKT` 包围盒落在图纸坐标系内，`props:hasArea` 与鞋带公式算出的面积逐位一致。
@@ -174,7 +182,13 @@ CAD2Graph (cadruler)
 | `Space_002` | 44 | 8206 – 10292 | 16509 – 21749 | 5.20 m² | 类别 2（墙） |
 | `Space_003` | 117 | 10345 – 21041 | 11749 – 22552 | 40.68 m² | 类别 2（墙） |
 
-> 背景类 0 之所以覆盖整个画布（27.3 m × 27.3 m），是因为 `extendCornerWall` 会把墙端点**延伸到图像边界**，凸包因此等于画布。这与作者的设计一致，也正是 `DEFAULT_ROOM_LABELS` 只取 `{3,4,5,6,7,9,10,11}` 的原因。
+> 背景类 0 之所以覆盖整个画布（27.3 m × 27.3 m），是因为 `extendCornerWall` 会把墙端点**延伸到图像边界**，凸包因此等于画布 —— 这就是背景类必须排除的原因（它是整张画布的凸包，不是空间）。
+>
+> 注意：**`Outdoor(1)` 不在排除之列**。按作者 `room_integrity.py` 的实例口径，实例类
+> 是 `{1,3,4,5,6,7,9,10,11}`，只排除 `background(0)` / `Wall(2)` / `Railing(8)`。
+> CubiCasa5k 源码里 `Background(0)` 的注释就是 "the default outside label"（图外空白），
+> 而 `Outdoor(1)` 是真实房间标注（阳台/露台这类半室外空间）；详见 §6.6。
+> 早期版本把 1 一起排除是一个 bug（静默丢掉模型认出来的室外/阳台空间），已修正。
 
 > 上面的 N 取决于权重：本地 1-epoch ckpt 只预测 `{0, 2}`，所以须临时把 `keep_labels` 放宽到 `[0, 2]` 才能看到上面三个轮廓；默认配置下 N = 0。换成训练完的 ckpt 后 N 应为真实房间数。
 
@@ -187,20 +201,120 @@ CAD2Graph (cadruler)
 
 适配层已接入 `docs/benchmark_protocol.md` 的三层矩阵：
 
-| 口径 | 结果 |
-|---|---|
-| 任务 1 · 轮廓（`contour_VecFloorSeg`） | 65 个空间 · 数量比 0.034 · 覆盖率 **0.013** · 一对一率 0.000 · mIoU 0.074 |
-| 端到端最好的一格（`VecFloorSeg + LLMMultiStage`） | **0.030** |
+| 口径 | 修 bug 前 | 第一轮后 | **现在（第二轮后）** |
+|---|---:|---:|---:|
+| 任务 1 · 轮廓（`contour_VecFloorSeg`） | 覆盖率 **0.013** · mIoU 0.074 · 65 个空间 | 覆盖率 0.325 · mIoU **0.751** · 683 个空间 | **覆盖率 0.470 · mIoU 0.622 · 1528 个空间** |
+| 端到端 `+ LLMMultiStage` | 0.030 | 0.312 | **0.402** |
+| 端到端 `+ SAGEE` | 0.004 | 0.179 | **0.209** |
+| 端到端 `+ TextMatching` | 0.003 | 0.148 | **0.191** |
+| 参照：`CDT` / `RGP` 覆盖率 | 0.547 / 0.656 | （未变） | （未变） |
 
-对比 `CDT` 0.547 / `RGP` 0.656 的覆盖率，这一行基本是空的。
+第二轮做了什么、以及为什么 mIoU 会下降，见下面的 ③④⑤ 与 §6.6。
 
-**根因是权重，不是适配层。** `best1.ckpt` 的 `best` 落在 **epoch 1**：1291 个 region
-收敛成 1 条轮廓（标签分布 `0=1083, 3=2, 11=206`，房间类命中率 16.1%）。用本地
-`0.ckpt` 做对照（`0=1126, 2=165`，房间类命中率 0.0%）得到 **0 条轮廓** ——
-两者行为一致地"跟着权重走"，证明**管线是通的，是权重欠训练**。
+**曾经把这一行归因于“权重欠训练”（`best` = epoch 1），那是错的。** 同一个 ckpt，
+真正的根因是适配层喂给模型的输入与训练分布不一致，具体两个 bug：
+
+**① 门窗四边形被全部丢弃（影响模型输入，最严重）**
+`geometry.point_sets_mm_to_px` 走 shapely 的 `Polygon.exterior.coords`，而它是
+**闭合环（5 个点，首尾同点）**；`build_dataset.quad_vertex_ids` 判的是 `len(ids) == 4`
+—— 永远不成立，于是 `p_doors` / `p_windows` 双双为空。这不只是少画几条线：
+
+* `_genTriangleGraph` 拿到空列表 → **图里没有任何门窗边**。实测 `segments_type` 只有
+  `{0, 1}`，而官方 CUBI_3 是 `{0:59%, 1:9%, 2:14%（门）, 3:17%（窗）}` ——
+  而这个模型的卖点正是**沿墙 + 利用门窗信息合并区域**。
+* 传给 `extendCornerWall` 的 `excludeVIdxes` 也空了 → 洞口角点被当普通角点延长。
+
+修法：新增 `open_ring()` 去掉闭合重复点（`build_dataset.py`）。
+
+**② 延长线没有上界**
+`Utils/extendWall.py` 把每个二度顶点的长边**无限延长**到与任意线段相交，最后停在
+合成的 `pointsBdary` 画布边框上。作者本有防护（`EXTEND_UPPER_BOUND = 3`）但**在
+vendored 源码里被注释掉了**（`DIST_THRESHOLD` 那个参数也只有注释引用，是死参数）。
+CubiCasa 的墙带邻近线段多所以影响不大，我们的墙**中线**则会让延长线贯穿整张画布。
+
+修法：恢复该上界为可调参数 `max_extend_ratio`，默认取作者的 **3.0**。实现是在调用期间
+临时替换 `Utils.extendWall.calInsecPt`，**vendored submodule 不动**。
+
+⚠️ **中间我犯过一次错，值得记下来。** 一开始我把上界收到 1.5，理由是“作者的 3 是针对
+CubiCasa 墙带多边形边的，中线一条边就是整面墙，3.0 对我们过宽”，依据是**墨迹占比**
+（`2suite (3)` 下 3.0 残留 4 条贯穿竖线、1.5 清零）。在修好门窗槽位与后处理之后做
+39 张的实测，这个判断被推翻（同一份代码，只变这一个参数）：
+
+| `max_extend_ratio` | 覆盖率 | 一对一率 | mIoU |
+|---|---:|---:|---:|
+| 1.5 | 0.414 | 0.302 | 0.658 |
+| **3.0**（作者原值） | **0.470** | **0.330** | 0.622 |
+
+延长线在 `graphCrune` 的 `regionGrow` 里是**屏障**，所以它直接决定候选房间面的粒度：
+延长得越多、面越细，覆盖率越高；mIoU 反而略降，因为多出来的是精度较低的边缘轮廓。
+**用视觉指标定超参是不可靠的。**
+
+**第二轮的另外三处（详见 §6.6）**
+
+* **③ 后处理在替模型改结论**：默认套用了 CDT/RGP 的 `SpaceShapeFilter`（<2 m²、250mm
+  腐蚀、短边 <600mm、紧凑度/实心率）与 `min_area_mm2 = 2 m²`，把模型认对的小房间/
+  窄走廊当“墙缝/墙腔”删掉；实例类又漏了 `Outdoor(1)`（室外/阳台空间被静默丢弃）。
+  现在 `apply_shape_filter` 默认 `false`，实例类用作者 `room_integrity.py` 的口径。
+* **④ 门窗槽位方向放反了**：作者把 `<g id="Window">` 塞进 `primitiveDoors`（见 §3.1），
+  所以 `DOORTYPE(2)` 实为**窗**、`WINDOWTYPE(3)` 实为**门**；我们此前正好反了。
+* **⑤ `max_extend_ratio` 定回 3.0**（上表）。
+
+**⚠️ mIoU 从 0.751 掉到 0.622 不是退步，是停止粉饰。** 原先被形状过滤删掉的那批边缘
+轮廓精度低，它们回到统计里把均值拉下来，但换回了 **14.5 个点的覆盖率**与 **6.1 个点的
+一对一率**。评价“提取空间”的方法时，房间级口径才是端到端的分母。
+
+**教训一**：适配器喂给上游模型的输入与训练分布不一致时，**先怀疑适配器，不要先怪权重**。
+诊断靠把可疑步骤 **ON/OFF** 看差异，而不是靠猜。
+**教训二**：**不要用视觉指标（墨迹、目测）定超参，也不要让后处理偷偷替模型筛结果。**
 
 → 下一步是**按论文配方重训到收敛**（`max_epoch 200`，见
 `docs/vecfloorseg_baseline_plan.md` §10.4），而不是继续调适配层。
+
+### 6.6 ★后处理的红线：只忠实呈现，不做修正
+
+输出桥（`src/spatial/vecfloorseg/postprocess.py`）的职责是**把模型已经做出的判断如实
+画出来**，不是替模型改结论。因此定下三条硬约束：
+
+1. **实例口径照抄作者**。`Metrics/room_integrity.py::primitiveBipartite` 先把
+   `Wall(2)` / `Railing(8)` 涂成 background，再对 `range(1, len(CLASSES))` 逐个取
+   连通分量 —— 所以**实例类 = `{1,3,4,5,6,7,9,10,11}`，`Outdoor(1)` 算实例**。
+   我们原来的 `{3,4,5,6,7,9,10,11}` 把 Outdoor 漏掉了，属于**静默丢弃模型认出来的
+   空间**（实测 `2suite (1)`：命中 48/375 → 88/375，轮廓 14 → 26）。
+
+   **`Outdoor(1)` 到底是"阳台"还是"图外"？** 去查了 CubiCasa5k 官方
+   `floortrans/loaders/house.py`：
+
+   ```python
+   all_rooms      = {"Background": 0,   # Not in data. The default outside label
+                     ..., "Outdoor": 40, ...}
+   rooms_selected = {"Outdoor": 1, ..., "Background": 0, "Wall": 2, "Railing": 8}
+   ```
+
+   - **图外 / 未标注的空白是 `Background(0)`**（源码注释直说它是 "the default
+     outside label"），**不是 `Outdoor(1)`**；
+   - `Outdoor` 是 SVG 里 `class="Space Outdoor"` 这种真实房间标注 = 属于本户的
+     室外空间（阳台 / 露台 / 庭院这一类）。CubiCasa 的 65 项房间词表里**没有
+     `Balcony`**，阳台就落在这个类；作者移植 R2V 时这一类的名字更是直接叫
+     `balcony`（`Metrics/room_integrity.py::R2V_CLASSES`）。
+   - 所以 `Outdoor` 比"阳台"宽（"属于本户的室外空间"），但**绝对不是背景**。
+     既然阳台算空间，`1` 就该收；我们项目自己的词表也有 `Balcony`（GT 里标记为
+     `GT_阳台`）。
+   - 顺带：`4` 在 CubiCasa 里是「客厅/餐厅」家族（`LivingRoom`/`Dining`/`Lounge`/
+     `EatingArea` 都映射到 4），VecFloorSeg 把它的名字写成 `Dining` 并不完全准确。
+2. **默认不做任何几何过滤**。`SpaceShapeFilter`（CDT/RGP 共用的"墙腔/墙缝伪多边形"
+   启发式：<2㎡、250mm 腐蚀后消失、短边 <600mm、紧凑度/实心率）在 `2suite (1)` 上
+   把模型认对的 26 个空间删到 14 个 —— 那是后处理在改模型结论。现在新增开关
+   `apply_shape_filter`，**默认 `false`**，8 个共享参数仍被构造函数接收但不起作用
+   （契约要求它们存在）。
+3. **只做"表达上必要"的处理**：顶点不足 3 个、面积非正、自交（`buffer(0)`）。
+   这些是"表达不出来"，不是"结论"。已知能力缺口：`SpatialContour.geometry` 只有
+   外环，**洞会被填实**（数据模型限制，已记录在 `postprocess.py` 顶部）。
+
+**一个容易误判成 bug 的行为**：同标签区域会合并成一个实例，因此两条**相邻**的同类
+房间会输出**一个**轮廓。这不是后处理的 bug —— 作者定义里 pred 实例就是"同类标签的
+连通分量"；在他的数据里两条同类房间之间夹着**墙带区域**（判成 `Wall(2)` → 背景）所以
+天然分开，而我们的墙是 **0 厚中线、不存在墙带区域**，两者直接相接。**这是我们输入
+表示的后果，应该在几何表示层面解决（做真正的墙带），而不是在后处理里偷偷拆开。**
 
 ## 7. 已知风险
 
