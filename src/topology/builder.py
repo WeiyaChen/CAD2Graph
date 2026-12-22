@@ -26,7 +26,8 @@ from src.config.labels import get_wall, get_window, get_door
 
 
 class TopologyBuilder:
-    def __init__(self, contour_extractor=None, contour_algorithm=None, contour_params=None):
+    def __init__(self, contour_extractor=None, contour_algorithm=None, contour_params=None,
+                 llm_client=None, llm_model=None):
         """
         Args:
             contour_extractor: 已实例化的空间轮廓提取算法。传入后由调用方管理其生命周期，
@@ -37,6 +38,8 @@ class TopologyBuilder:
         self._contour_extractor = contour_extractor
         self._contour_algorithm = contour_algorithm
         self._contour_params = contour_params
+        self._llm_client = llm_client
+        self._llm_model = llm_model
 
     def _create_contour_extractor(self, contour_algorithm=None, contour_params=None):
         """解析本次构建要使用的轮廓提取算法实例。
@@ -48,9 +51,12 @@ class TopologyBuilder:
         return create_contour_extractor(
             contour_algorithm or self._contour_algorithm,
             contour_params if contour_params is not None else self._contour_params,
+            llm_client=self._llm_client,
+            llm_model=self._llm_model,
         )
 
-    def build(self, raw_elements, json_output_path, contour_algorithm=None, contour_params=None):
+    def build(self, raw_elements, json_output_path, contour_algorithm=None, contour_params=None,
+              source_path=None):
         """
         Main pipeline: Elements -> FloorPlan Object
         """
@@ -120,6 +126,7 @@ class TopologyBuilder:
             context={
                 "base_name": drawing_base,
                 "json_output_path": str(json_output_path),
+                "source_path": str(source_path) if source_path else None,
             },
         )
         room_results = contours_to_legacy_dicts(room_contours)

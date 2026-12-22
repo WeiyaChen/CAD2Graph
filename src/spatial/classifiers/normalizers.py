@@ -64,6 +64,11 @@ DEFAULT_TEXT_DICTIONARY: dict[str, str] = {
     "新风井": "VentilationRoom",
 }
 
+from src.config.config import settings as _dataset_settings
+DEFAULT_TEXT_DICTIONARY.update(
+    _dataset_settings._get_section('dataset').get('text_dictionary_overrides', {})
+)
+
 
 @TEXT_LABEL_NORMALIZERS.register("LLM", aliases=("LLM_CLEANING",))
 class LLMTextLabelNormalizer(ITextLabelNormalizer):

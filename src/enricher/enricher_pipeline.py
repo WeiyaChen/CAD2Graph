@@ -8,12 +8,14 @@ from .topology_enricher import TopologyEnricher
 
 
 class GraphEnrichmentPipeline:
-    def __init__(self, raw_graph_dict, room_texts, llm_client=None, classifier=None):
+    def __init__(self, raw_graph_dict, room_texts, llm_client=None, classifier=None,
+                 source_path=None):
         self.graph_data = raw_graph_dict
         self.room_texts = room_texts
         self.llm_client = llm_client
         # 空间类型识别算法实例；None 表示由 SemanticEnricher 按配置创建
         self.classifier = classifier
+        self.source_path = source_path
         # run_all(collect_snapshots=True) 时逐步快照写到这里，供图谱分步浏览器使用
         self.snapshots = []
 
@@ -21,7 +23,38 @@ class GraphEnrichmentPipeline:
         """记录当前阶段的图谱深拷贝（仅当 collect_snapshots=True 时有值）。"""
         self.snapshots.append({"stage": stage, "graph": copy.deepcopy(self.graph_data)})
 
-    def run_all(self, collect_snapshots=False):
+    def run_pre_acd(self):
+        """Run classification once; the result can be branched for a paired ablation."""
+        sem_engine = SemanticEnricher(
+            self.graph_data, self.room_texts, self.llm_client, classifier=self.classifier,
+            source_path=self.source_path,
+        )
+        self.graph_data = sem_engine.execute_enrichment()
+        self.classifier = sem_engine._classifier
+        self._snapshot("semantic")
+        self.graph_data = GeometryEnricher(self.graph_data).enrich()
+        self._snapshot("geometry")
+        return self.graph_data
+
+    def run_post_acd(self, *, acd_mode='auto'):
+        """Resume a pre-ACD graph without calling the classifier again."""
+        if acd_mode not in ('auto', 'on', 'off'):
+            raise ValueError('acd_mode must be auto, on, or off')
+        supported = bool(getattr(self.classifier, 'supports_composite_split', False))
+        if acd_mode == 'on' and not supported:
+            raise ValueError('classifier does not support ACD')
+        use_acd = supported if acd_mode == 'auto' else acd_mode == 'on'
+        if not use_acd:
+            print('[Enricher] 跳过 ACD 复合空间切分')
+        self.graph_data = ACDProcessor(self.graph_data, enabled=use_acd).process()
+        self._snapshot("acd")
+        self.graph_data = GeometryEnricher(self.graph_data).enrich()
+        self._snapshot("geometry2")
+        self.graph_data = TopologyEnricher(self.graph_data).execute_enrichment()
+        self._snapshot("topology")
+        return self.graph_data
+
+    def run_all(self, collect_snapshots=False, *, acd_mode='auto'):
         """
         Execute all enrichment steps in strict order.
 
@@ -33,17 +66,7 @@ class GraphEnrichmentPipeline:
         print("=== Starting full-chain graph enrichment ===")
         self.snapshots = []
 
-        # 1. 语义富化
-        sem_engine = SemanticEnricher(
-            self.graph_data, self.room_texts, self.llm_client, classifier=self.classifier
-        )
-        self.graph_data = sem_engine.execute_enrichment()
-        self._snapshot("semantic")
-
-        # 2. 几何富化
-        geo_engine = GeometryEnricher(self.graph_data)
-        self.graph_data = geo_engine.enrich()
-        self._snapshot("geometry")
+        self.run_pre_acd()
 
         # 3. 近似凸分解（处理复合标签，切分多边形）
         #
@@ -55,24 +78,7 @@ class GraphEnrichmentPipeline:
         #
         # （历史做法：直接 `ACDProcessor(self.graph_data)` 无条件启用 —— 于是只要某个空间
         # 拿到了 ≥2 个 bldg: 标签就会切分，TextMatching 命中多处文字时也会触发。）
-        use_acd = bool(getattr(
-            getattr(sem_engine, '_classifier', None), 'supports_composite_split', False))
-        if not use_acd:
-            print('[Enricher] 跳过 ACD 复合空间切分（分类器未声明 supports_composite_split）')
-        acd_processor = ACDProcessor(self.graph_data, enabled=use_acd)
-        self.graph_data = acd_processor.process()
-        self._snapshot("acd")
-
-        # 4. 几何属性重算 (切分后的新区域面积变成 0 了，需要重新算面积和面宽)
-        # geometry_enricher 需要遍历图谱，更新 props:hasArea
-        geometry_enricher = GeometryEnricher(self.graph_data)
-        self.graph_data = geometry_enricher.enrich()
-        self._snapshot("geometry2")
-
-        # 5. 门洞过道定性和套型组装
-        topology_enricher = TopologyEnricher(self.graph_data)
-        self.graph_data = topology_enricher.execute_enrichment()
-        self._snapshot("topology")
+        self.run_post_acd(acd_mode=acd_mode)
 
         print("=== Full-chain enrichment complete ===")
         return self.graph_data

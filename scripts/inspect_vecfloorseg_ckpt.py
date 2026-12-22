@@ -57,7 +57,12 @@ def inspect(path: str) -> dict:
              .strftime('%Y-%m-%d %H:%M:%S')))
     _describe_name(path)
 
-    ckpt = torch.load(path, map_location='cpu', weights_only=False)
+    try:
+        ckpt = torch.load(path, map_location='cpu', weights_only=False)
+    except TypeError as exc:
+        if 'weights_only' not in str(exc):
+            raise
+        ckpt = torch.load(path, map_location='cpu')  # torch < 2.0
     if not isinstance(ckpt, dict):
         print('  [!!] 不是 dict，而是 %s' % type(ckpt).__name__)
         return {}

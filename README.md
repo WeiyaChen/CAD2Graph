@@ -2,6 +2,27 @@
 
 `CAD2Graph` is a Python toolkit for parsing architectural CAD drawings / floor plans. It supports DXF-to-SVG conversion, spatial element extraction, topological graph construction, semantic enrichment, and generation of JSON-LD results with visualizations.
 
+## Try whole-floor recovery offline
+
+Run these commands in a fresh Python environment from the repository root. The sample includes matching SVG and detection files. Use only trusted pickle files.
+
+    python -m pip install -r requirements.txt
+    python -m src.main --mode SINGLE --target-file sample.svg --classifier-algo TextMatching --whole-floor --output-dir output/example
+    python -m src.utils.kg_browser --input output/example/sample.jsonld --final-only --out-dir output/preview
+
+Omit --whole-floor to keep the original partition. Both paths write the initial graph and the final JSON-LD graph. Use separate output directories when comparing them. The web interface offers the same switch under **Recover the whole floor and link components**.
+
+- [Whole-floor inputs, geometry and replay](docs/whole_floor.md)
+- [Versioned datasets, optional checkpoints and SymPointV2](docs/v2_workflow.md)
+- [Vision and language baselines](docs/vlm_baseline.md)
+
+To run the offline tests, install the development dependencies and run pytest.
+
+    python -m pip install -r requirements-dev.txt
+    python -m pytest -q tests
+
+The benchmark examples below use the original v1 dataset. The v2 and v3 research datasets, generated outputs, model service credentials and large checkpoints are separate.
+
 ## Highlights
 
 - ✅ DXF → SVG conversion
@@ -51,56 +72,14 @@ CAD2Graph/
 
 ## Environment and Dependencies
 
-### Setting Up a Virtual Environment
+Use Python 3.10 or newer in a virtual environment. Whole-floor partitioning requires Shapely 2.1 or later with GEOS 3.12 or later. The requirements file includes the CGI compatibility package for Python 3.13 and newer.
 
-It is **highly recommended** to use a virtual environment to isolate project dependencies. Create and activate one as follows:
-
-```bash
-# Create a virtual environment (e.g., named myvenv or cadruler)
-python -m venv myvenv
-
-# Activate it
-# On Windows:
-venv\Scripts\activate
-# On macOS / Linux:
-source venv/bin/activate
-```
-
-After activation, install the required packages (see below). To deactivate the virtual environment later, simply run `deactivate`.
-
-### Python Version
-
-Python **3.10+** is recommended. The project has been tested with **Python 3.13**.
-
-### Important: Python 3.13 Removed the `cgi` Module
-
-Starting from **Python 3.13**, the standard library modules `cgi` and `cgitb` have been **removed** (as per [PEP 594](https://peps.python.org/pep-0594/)). This project's `src/web_ui_server.py` imports `cgi`, so **if you are using Python 3.13 or later**, you must install the `legacy-cgi` compatibility package:
-
-```bash
-pip install legacy-cgi
-```
-
-The existing `cadruler/` virtual environment in this repository already has `legacy-cgi` installed.
-
-### Installing Dependencies
-
-Install the necessary packages:
-
-```bash
-pip install ezdxf openai pyyaml matplotlib lxml numpy pandas svgpathtools opencv-python triangle networkx pyvis shapely scikit-learn
-```
-
-If you plan to run ground truth generation and evaluation scripts, you may also need:
-
-```bash
-pip install shapely
-```
-
-> **Note**: A [`requirements.txt`](requirements.txt) is provided at the project root. You can install all dependencies at once with:
->
-> ```bash
-> pip install -r requirements.txt
-> ```
+    python -m venv .venv
+    # Windows PowerShell
+    .\.venv\Scripts\Activate.ps1
+    # macOS or Linux
+    source .venv/bin/activate
+    python -m pip install -r requirements.txt
 
 ### Environment Variables Configuration (Security Best Practice)
 
@@ -118,7 +97,7 @@ cp .env.example .env
 
 ```bash
 # Required: OpenAI-compatible API key for LLM services
-CAD2GRAPH_LLM_API_KEY=your_actual_api_key_here
+CAD2GRAPH_LLM_API_KEY=
 
 # Optional: Custom API base URL (overrides settings.yaml)
 CAD2GRAPH_LLM_BASE_URL=https://open.bigmodel.cn/api/paas/v4/
@@ -169,9 +148,7 @@ export CAD2GRAPH_LLM_BASE_URL="https://open.bigmodel.cn/api/paas/v4/"
 export CAD2GRAPH_LLM_MODEL="glm-4-flash"
 ```
 
-**Or modify the configuration file** (not recommended for production):
-- Edit [src/config/settings.yaml](src/config/settings.yaml) and set values directly in the `llm` section
-- ⚠️ This approach is less secure and not recommended for production environments
+Keep real credentials in your local environment or ignored .env file. Check the provider URL before enabling any remote model.
 
 #### Configuration Priority
 
@@ -301,7 +278,7 @@ python -m src.experiment.ground_truth_creator --mode BATCH
 python -m src.experiment.parsing_pipeline --mode BATCH
 ```
 
-### 7. Reproducible Benchmark (local · end-to-end)
+### 7. Reproducible Benchmark (v1 · end-to-end)
 
 The pluggable spatial algorithms are compared by `scripts/run_benchmark.py` +
 `scripts/evaluate_benchmark.py`, which write one run directory per configuration into
@@ -554,6 +531,7 @@ dropdown, or `create_contour_extractor("RGP")`) and not just when `settings.yaml
 | `CDT` | `CDT_MESH`, `TRIANGLE_CDT` | Constrained Delaunay triangulation of the wall/door-constrained mesh; rooms are grown over the triangle graph and door/window openings are sealed with virtual blocker edges. |
 | `RGP` | `RULE_BASED`, `POLYGONIZE`, `GEOMETRIC_POLYGONIZATION` | Rule-based geometric polygonization — purely combinatorial, no CDT mesh. |
 | `VecFloorSeg` | `VFS`, `VECTORFLOORSEG` | Neural baseline (third-party): a two-stream graph attention network over a wireframe image + Delaunay-derived region graph. Runs out-of-process in its own conda environment. |
+| `VLMContour` | `VLM_CONTOUR`, `VISION_CONTOUR` | Multimodal-LLM baseline that predicts normalized room polygons directly from the source drawing. |
 | `GT` | `GROUNDTRUTH`, `GT_CONTOUR` | **Not a method** — reads `output/gt/<base>_gt.jsonld`, converts the annotated WKT polygons into spaces, and **relabels every space `Unknown`** so no GT type can leak to a classifier. Exists to give Task 2 a common starting point, and to self-check the metrics. |
 
 The `GT` extractor needs `context['base_name']` (supplied by `TopologyBuilder`) and raises
@@ -589,12 +567,14 @@ smaller than CDT's.
 
 ### VecFloorSeg Baseline
 
+The default candidate adapter preserves the upstream opening convention, extension limit and Outdoor class. For the earlier experimental control, set VECFLOORSEG_ADAPTER_MODE=current. The two modes differ in input rendering, opening handling and shape filtering.
+
 `VecFloorSeg` is a **neural** baseline kept alongside the two geometric ones so that the
 same drawings can be compared across paradigms. It is a two-stream graph attention network
 over (a) a rasterized wireframe image and (b) a region graph derived from a constrained
 Delaunay triangulation; the region graph is then merged along walls before being labelled.
 
-It is the only contour algorithm that is **not self-contained**, because it needs PyTorch:
+VecFloorSeg requires a separate PyTorch environment.
 
 | Aspect | `CDT` / `RGP` | `VecFloorSeg` |
 | --- | --- | --- |
@@ -623,7 +603,7 @@ walls/doors/windows (mm)
    │◀── result.pkl + triangles.npz ─────────────────┘
    │
    ├─ postprocess.regions_to_contours()  → list[SpatialContour]
-   └─ SpaceShapeFilter  → same plausibility defences as CDT/RGP
+   └─ Optional shape filter (off in candidate mode)
 ```
 
 The original pipeline consumes SVG (`model.svg → SVGParserCUBI → …`), but that parser
@@ -651,11 +631,14 @@ up front instead.
 
 ### Available Space Type Classifiers
 
+Use TextSAGEE to keep dictionary matches and classify the remaining spaces with SAGE-E.
+
 | Name | Aliases | What it uses | Needs training |
 | --- | --- | --- | --- |
 | `LLMMultiStage` | `LLM`, `MULTISTAGE` | drawing text + LLM common-sense reasoning + furniture | no |
 | `TextMatching` | `TEXT`, `GEOMETRY_ONLY` | drawing text only (offline dictionary) | no |
 | `SAGEE` | `SAGE`, `SAGE_E` | **geometry + topology only — never reads the drawing text** | **yes** |
+| `VLMClassifier` | `VLM_CLASSIFIER`, `VISION_CLASSIFIER` | source drawing + fixed contour-ID overlay | no |
 | `NoOp` | `NONE`, `NOCLS`, `CONTOUR_ONLY` | nothing — returns an empty prediction list | no |
 
 `NoOp` exists for **Task 1** (contour extraction) runs. The pipeline needs *some* classifier,
@@ -696,12 +679,11 @@ leftover file from an earlier `--normalize` run gets silently applied to a model
 never trained with it. `train_sagee.py` deletes the stale sidecar on export
 (`drop_stale_norm`) and `check_sagee_config.py` self-checks the bundle.
 
-⚠️ **Train and inference must use the same contour algorithm.** SAGE-E's ceiling is set
-by the contour partition: on CDT the extractor merges the whole open-plan area into one
-contour, which makes several ground-truth classes unreachable. Feeding an RGP-trained
-model GT contours is an out-of-distribution evaluation and unfairly deflates it
-(measured `0.607` acc / `0.357` macro-F1, versus `0.754` / `0.565` after retraining on
-GT contours). The shipped model is trained on **GT** contours.
+⚠️ **Distinguish held-out testing from contour distribution shift.** The five
+benchmark folds were trained on GT contours; Task 2 also tests on GT contours
+(0.751 accuracy / 0.563 macro-F1). End-to-end CDT/RGP/VecFloorSeg runs use the
+same drawing-held-out weights on predicted contours, so they do not leak test
+drawings, but are not contour-specific trained models.
 
 ⚠️ **Reproduce the paper's recipe, do not "improve" it.** The paper's notebook uses no
 z-score and plain cross-entropy, so `--normalize` / `--class-weights` are **off by
@@ -733,6 +715,26 @@ protocol is the 5-fold holdout: 5 folds cover all 39 drawings, each drawing is p
 by a model that never saw it, and the concatenation is a full out-of-sample **online**
 result directly comparable to the zero-shot classifiers.
 
+### Direct VLM baseline
+
+The two stage-level VLM baselines can be selected with `--contour-algo VLMContour` and
+`--classifier-algo VLMClassifier`. A separate baseline bypasses the proposed pipeline and
+generates canonical BOT/GeoSPARQL JSON-LD directly from PDF/PNG/JPEG/WebP/SVG:
+
+```bash
+python -m src.vlm --input input_data/svg/sample.svg \
+  --output output/bench/direct_VLMDirect/sample.jsonld
+python scripts/run_vlm_direct.py --input-dir input_data/svg \
+  --output-dir output/bench/direct_VLMDirect
+python scripts/evaluate_benchmark.py --out-json output/bench/scores.json
+```
+
+VLMs return polygons in normalized image coordinates. SVG inputs are mapped back to the
+drawing coordinate system using the SVG `viewBox` and CAD conversion `scale`, so the direct
+run can use the same contour/type metrics as the structured pipeline. Arbitrary PDF/PNG
+inputs remain in a declared normalized-image coordinate frame unless an external scale is
+provided; they are suitable for inference but not metric comparison against millimetre GT.
+
 #### Comparing classifiers and contours honestly
 
 Evaluation lives behind two scripts and **one document**:
@@ -747,7 +749,7 @@ Evaluation lives behind two scripts and **one document**:
 
 ```bash
 python scripts/run_benchmark.py --status          # where am I
-python scripts/run_benchmark.py                   # run the 15 incomplete runs
+python scripts/run_benchmark.py                   # resume any missing traditional runs
 python scripts/evaluate_benchmark.py --out-json output/bench/scores.json
 ```
 
@@ -757,13 +759,11 @@ conclusion:
 1. **One drawing set.** A benchmark run is only complete when it covers all 39 keys.
    `sample` is excluded by user request and `6suite (5)` because its GT file is empty
    (`{"@graph": []}`). Both scripts default to `--exclude sample` — keep them identical.
-2. **Abstentions count as false negatives.** Dropping the abstain column from the F1
-   denominator inflated `TextMatching`'s macro-F1 from `0.462` to `0.722` (**+56%**) —
-   a classifier that says nothing looked better. `accuracy` is always reported with
-   `coverage`.
+2. **Abstentions count as false negatives.** Dropping the abstain column inflates F1
+   for classifiers that often decline to answer. Report `accuracy` alongside `coverage`.
 3. **Fold the GT labels first.** `CORE` unifies the three corridor classes. Comparing
-   against raw GT types reported `71.4%` and counted correct predictions as errors
-   (true: `82.9%`). The folding table ships inside `scores.json` (`label_space.folding`)
+   against raw GT types can count correct predictions as errors. The folding table
+   ships inside `scores.json` (`label_space.folding`)
    so the UI folds both sides with the same rule.
 4. **No cross-product contamination.** Task 1 reads `<base>_raw.jsonld` (written *before*
    enrichment, so its spaces and geometry are the same whichever classifier ran — verified:
@@ -774,8 +774,8 @@ conclusion:
    project's contribution and SAGE-E has no such capability, so giving it to a baseline
    for free would not be a comparison between methods. It is gated by
    `ISpaceTypeClassifier.supports_composite_split` — `True` only for `LLMMultiStage`.
-   A/B check (same RGP contours + `TextMatching`): 126 spaces with ACD off vs **142**
-   with it on.
+   The paired RGP+LLMMultiStage run produces 1529 spaces with ACD off and 1802 on;
+   both branches start from the same pre-ACD graph on every drawing.
 
 The `GT(自检)` row in the Task-1 table scores GT contours against GT and is deliberately
 **not** counted as a method. It must come out at ≈1.0 — if it does not, the evaluator is
@@ -785,90 +785,7 @@ broken, not the algorithm:
 GT(自检)   n_sys 1916   coverage 0.9995   one_to_one 0.9990   mIoU 1.0000
 ```
 
-**Headline results** (39 drawings, 1916 GT spaces, `CORE` 16 classes — full tables and the
-per-class F1 breakdown are in [docs/benchmark_protocol.md](docs/benchmark_protocol.md)):
-
-| Task 1 · contour | n_sys | count ratio | coverage | 1-to-1 | mIoU |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| `CDT` | 1205 | 0.629 | 0.547 | 0.483 | **0.860** |
-| `RGP` | 1606 | **0.838** | **0.656** | **0.545** | 0.754 |
-| `VecFloorSeg` | 1528 | 0.797 | 0.470 | 0.330 | 0.622 |
-
-| Task 2 · type (on GT contours) | accuracy | coverage | MacroF1 | WeightedF1 |
-| --- | ---: | ---: | ---: | ---: |
-| `LLMMultiStage` | 0.677 | 0.825 | **0.637** | 0.731 |
-| `SAGEE` (out-of-fold) | **0.755** | **0.999** | 0.566 | **0.732** |
-| `TextMatching` | 0.449 | 0.469 | 0.429 | 0.532 |
-
-| End-to-end (`e2e_<contour>_<classifier>`) | 轮廓覆盖 | 条件准确率 | accuracy | MacroF1 |
-| --- | ---: | ---: | ---: | ---: |
-| `CDT` + `LLMMultiStage` | 0.704 | 0.736 | **0.518** | **0.498** |
-| `RGP` + `LLMMultiStage` | **0.722** | 0.714 | 0.516 | 0.518 |
-| **`RGP` + `SAGEE`** | 0.656 | **0.761** | **0.500** | 0.330 |
-| `VecFloorSeg` + `LLMMultiStage` | 0.689 | 0.583 | 0.402 | 0.405 |
-| `CDT` + `SAGEE` | 0.548 | 0.637 | 0.349 | 0.223 |
-| `RGP` + `TextMatching` | 0.656 | 0.465 | 0.305 | 0.307 |
-| `CDT` + `TextMatching` | 0.548 | 0.469 | 0.257 | 0.232 |
-| `VecFloorSeg` + `SAGEE` | 0.470 | 0.444 | 0.209 | 0.132 |
-| `VecFloorSeg` + `TextMatching` | 0.470 | 0.406 | 0.191 | 0.212 |
-
-CDT and RGP are a **trade-off, not a ranking**: CDT gets the shapes right (mIoU +10.6
-points) while RGP finds more of the rooms (coverage +10.9 points, one-to-one +6.2). Which
-one to pick depends on whether the downstream stage fears *missing a space* or *getting its
-shape wrong*. Likewise, `SAGEE` wins on accuracy but loses on macro-F1 because it is weak
-on rare classes, while `LLMMultiStage` is the other way round — they are complementary,
-not competing.
-
-`VecFloorSeg` is a **third, independent point**: it now produces 1528 spaces — a count ratio
-of 0.797, within reach of RGP's 0.838 — and coverage 0.470, about four fifths of CDT's 0.547.
-What it does *not* match is boundary quality: mIoU 0.622 sits 23.8 points below CDT and 13.2
-below RGP, and its area MAE (9.02 m²) is ~2.6× theirs. In short, the neural baseline now
-**finds about as many rooms as the rule-based ones, but gets their shape and scale less
-accurately**.
-
-> ★ **These three `VecFloorSeg` rows have been corrected twice, and neither time was the
-> model's fault.**
->
-> **Round 1 — two adapter bugs** (coverage 0.013 → 0.325, mIoU 0.074 → 0.751): the docs had
-> blamed the checkpoint ("`best` is epoch 1, undertrained"). Actually the adapter was feeding
-> the model an input that did not match its training distribution. Every door/window quad was
-> silently dropped (shapely rings are closed, so a `len(ids) == 4` test never fired → the
-> graph had *no door/window edges at all*), and the wall extension had no bound (the author's
-> own `EXTEND_UPPER_BOUND = 3` is commented out in the vendored source).
->
-> **Round 2 — stop letting post-processing paper over the model, and re-tune** (coverage
-> 0.325 → 0.470, mIoU 0.751 → 0.622): the output bridge was applying CDT/RGP's
-> `SpaceShapeFilter` (`<2 m²`, vanished under a 250 mm erosion, short side `<600 mm`,
-> compactness/solidity) plus a `min_area_mm2 = 2 m²` gate — deleting small rooms and narrow
-> corridors the model had recognised correctly — and its instance label set omitted
-> `Outdoor(1)`, silently discarding outdoor/balcony spaces. Both are now faithful by default
-> (`apply_shape_filter: false`; instance set = the author's own
-> `{1,3,4,5,6,7,9,10,11}`). The door/window slot direction was also reversed (the author
-> ships `<g id="Window">` in `primitiveDoors`, so `DOORTYPE(2)` means *window*), and
-> `max_extend_ratio` went back to the author's 3.0 — **measured, not eyeballed**: 3.0 gives
-> coverage 0.470 / one-to-one 0.330 versus 0.414 / 0.302 for 1.5. The earlier "1.5 is better"
-> call came from an *ink-coverage* visual metric, which turned out to mislead.
->
-> ⚠️ **mIoU falling from 0.751 to 0.622 is not a regression — it is the end of the
-> whitewash.** The marginal contours the shape filter used to delete were low quality; once
-> they count, the mean drops — but coverage gains 14.5 points and one-to-one 6.1. For a
-> *space extraction* method the room-level figures (coverage, one-to-one) are what feeds the
-> end-to-end number; mIoU only says how nice the surviving shapes look. See
-> [docs/benchmark_protocol.md](docs/benchmark_protocol.md) §7.1.
-
-In the cascade, **`RGP` + `SAGEE` is the best value pick**: 0.500 against 0.518 for the
-top cell, without any LLM (local numpy forward pass, no API cost, offline). And note that
-contour coverage in the end-to-end table is **not** a pure contour property — under `CDT`,
-`LLMMultiStage` reaches 0.704 where `SAGEE`/`TextMatching` reach 0.548, because ACD
-composite-space splitting recovers GT spaces that CDT's over-merging had swallowed. See
-[docs/benchmark_protocol.md](docs/benchmark_protocol.md) §7.4.
-
-> ⚠️ **`glm-4.5-air` → `deepseek-flash`.** The `LLMMultiStage` row above is the deepseek
-> run. With the earlier glm-4.5-air model the same row read `0.731 / 0.902 / 0.699 / 0.778`
-> — 10–15× slower and more expensive, but 5.4 points more accurate with far fewer
-> abstentions (187 vs 336). The old artefacts are kept in
-> `output/bench/_archive_type_LLMMultiStage_glm/` (the `_archive_` prefix hides it from the
-> evaluator). **Always quote the model name with an LLM number.**
+See the [v1 benchmark protocol](docs/benchmark_protocol.md) for the controlled comparisons. The identifiers in these scripts refer to the v1 runs.
 
 #### Secondary harnesses
 
@@ -877,20 +794,15 @@ numbers come from the **RGP-contour era** and are superseded — re-run them bef
 
 * `scripts/evaluate_per_gt_space.py` — the original per-GT-space evaluator, and the only
   one with `--ensemble "A,B"` (first non-abstaining classifier wins) plus a
-  complementarity matrix. Its most durable finding **still holds**: `TextMatching` and
-  `SAGEE` are almost orthogonal. Out of 1839 GT spaces, 391 were right in both,
-  **304 only in `SAGEE`, 301 only in `TextMatching`** — nearly equal, almost
-  non-overlapping gains. A one-line "text first, SAGE-E as fallback" rule reached 0.523
-  against an oracle union ceiling of 0.542, i.e. **96% of the available combination gain**,
-  with SAGE-E's contribution concentrated on spaces that carry no text at all.
+  complementarity matrix. Its older combination numbers use a different dataset
+  and are not part of this benchmark; rerun it before making ensemble claims.
 * `scripts/evaluate_space_types.py` — the earliest harness; takes `--run NAME=DIR`
   (repeatable) and `--restrict-to DIR` to force an identical drawing set.
   `scripts/inspect_space_sets.py` reproduces the split-behaviour measurement that
   motivated the per-GT-space denominator.
 
-⚠️ `SAGEE`'s `min_confidence` default must stay at **0.0**. SAGE-E's softmax has a long
-low tail, so thresholding at `0.5` only discards correct answers (measured: accuracy
-`0.378 → 0.321`, coverage `0.680 → 0.461`).
+⚠️ This benchmark fixes `SAGEE`'s `min_confidence` at **0.0**. Changing the
+threshold requires rerunning predictions and counting abstentions again.
 
 ### Adding a New Algorithm
 
@@ -921,6 +833,7 @@ The main entry point supports the following modes, configurable via the settings
 
 ### Common Arguments
 
+- `--whole-floor` — Recover the full partition, recompute adjacency and associate components
 - `--mode` — Run mode
 - `--target-dir` — SVG input directory name
 - `--target-file` — File name for single-file mode
@@ -1007,10 +920,6 @@ The main entry point supports the following modes, configurable via the settings
 - `scripts/check_vecfloorseg_config.py` / `scripts/patch_vecfloorseg_pyg23_compat.py` /
   `setup_vecfloorseg_env.ps1` / `setup_vecfloorseg_server.sh` — the third-party baseline's
   config guard, its PyG 2.3 compatibility patch, and environment setup.
-
-## Suggested Improvements
-
-- Add sample data and result demonstrations
 
 ## License
 

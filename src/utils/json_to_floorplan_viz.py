@@ -204,6 +204,10 @@ class JSONLDVisualizer:
             #             ha='center', va='center', fontsize=7, color='red', zorder=11)
 
         # # ====================================================
+        # Linear window and fixture symbols have no polygon interior.
+        for fac in self.functional_elements:
+            if fac["geom"].geom_type == "LineString":
+                ax.plot(*fac["geom"].xy, color="#904000", lw=1.7, zorder=5)
         # # 3. 绘制挂载的设施图元质心
         # # ====================================================
         # for fac in self.functional_elements:

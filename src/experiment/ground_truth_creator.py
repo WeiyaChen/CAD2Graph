@@ -157,11 +157,43 @@ def get_min_topology_distance(start_node, target_semantics, rooms_data):
 # =====================================================================
 # Main build flow
 # =====================================================================
-def build_graph_from_dxf(dxf_input=None):
+def find_raw_dxf(annotated_path):
+    """Locate the unannotated drawing that the system pipeline consumes.
+
+    ``input_data/dxf_gt/6suite_annotated (3).dxf`` -> ``input_data/dxf/6suite (3).dxf``.
+    """
+    name = os.path.basename(annotated_path).replace("_annotated", "").replace("_Annotated", "")
+    candidate = Path(settings.dxf_dir) / name
+    return str(candidate) if candidate.is_file() else None
+
+
+def calibration_deltas(annotated_doc, dxf_input):
+    """Offsets that put GT coordinates in the same frame as the system output.
+
+    The system frame is defined by the bounding box of the *raw* DXF (see
+    ``src/io/dxf_to_svg.py``). The annotated copy may contain extra entities
+    (e.g. a stray elevation mark in ``6suite_annotated (3).dxf``) that enlarge its
+    bounding box, so calibrating on the annotated file shifts the whole GT.
+    Use the raw drawing whenever it exists; fall back to the annotated one.
+    """
+    raw_path = find_raw_dxf(dxf_input)
+    delta_x, delta_y, _ = auto_calculate_deltas(annotated_doc)
+    if raw_path is None:
+        print("⚠️ Raw DXF not found; calibrating on the annotated drawing itself.")
+        return delta_x, delta_y
+    raw_dx, raw_dy, _ = auto_calculate_deltas(readfile(raw_path))
+    if abs(raw_dx - delta_x) > 0.5 or abs(raw_dy - delta_y) > 0.5:
+        print(f"⚠️ Annotated DXF extents differ from raw DXF; using raw calibration "
+              f"(shift {raw_dx - delta_x:+.0f}, {raw_dy - delta_y:+.0f} mm).")
+    return raw_dx, raw_dy
+
+
+def build_graph_from_dxf(dxf_input=None, out_dir=None):
     """Process a single annotated DXF drawing and generate GT JSON-LD and topology visualization.
 
     Args:
         dxf_input: Path to the DXF file. When None, enters interactive mode where user drags in input.
+        out_dir: Directory for the GT JSON-LD. Defaults to ``settings.gt_dir``.
     Returns:
         "OK" for successful processing, otherwise returns "ERROR".
     """
@@ -177,7 +209,7 @@ def build_graph_from_dxf(dxf_input=None):
 
     try:
         doc = readfile(dxf_input)
-        delta_x, delta_y, _ = auto_calculate_deltas(doc)
+        delta_x, delta_y = calibration_deltas(doc, dxf_input)
         print(f"✅ [Calibration OK] Delta X: {delta_x:.2f} | Delta Y: {delta_y:.2f}\n")
     except Exception as e:
         print(f"\n❌ DXF read or calibration failed: {e}")
@@ -188,6 +220,8 @@ def build_graph_from_dxf(dxf_input=None):
     rooms_data = {}
     doors_data = {}
     functional_elements_data = {}  # Added: functional element data dictionary
+    versioned_geometry_diagnostics = settings._get_section('dataset').get('version') in {'v2', 'v3'}
+    rejected_room_outlines = []
 
     room_counter, door_counter, fe_counter = 1, 1, 1
 
@@ -197,7 +231,9 @@ def build_graph_from_dxf(dxf_input=None):
     for entity in msp:
         layer_name = entity.dxf.layer.upper()
 
-        if hasattr(entity, 'get_points'):
+        if versioned_geometry_diagnostics and entity.dxftype() == 'POLYLINE':
+            points = [(point.x, point.y) for point in entity.points_in_wcs()]
+        elif hasattr(entity, 'get_points'):
             points = list(getattr(entity, 'get_points')(format='xy'))
         elif entity.dxftype() in ['LINE']:
             points = [(entity.dxf.start.x, entity.dxf.start.y), (entity.dxf.end.x, entity.dxf.end.y)]
@@ -209,8 +245,20 @@ def build_graph_from_dxf(dxf_input=None):
         translated_points = [(round(x + delta_x), round(y + delta_y)) for x, y in points]
 
         # A. Room recognition
-        if layer_name.startswith("GT_") and layer_name not in DOOR_LAYERS and layer_name not in FUNCTIONAL_ELEMENT_MAP:
+        # Known dataset aliases may use a legacy separator (for example
+        # ``GT-储藏室``).  Treat them as GT only while reading; never rewrite the
+        # source DXF just to normalize a layer name.
+        if (layer_name.startswith("GT_") or layer_name in LAYER_SEMANTIC_MAP) and layer_name not in DOOR_LAYERS and layer_name not in FUNCTIONAL_ELEMENT_MAP:
             semantic_type = LAYER_SEMANTIC_MAP.get(layer_name, "Unknown")
+
+            if versioned_geometry_diagnostics and len(set(translated_points)) < 3:
+                rejected_room_outlines.append({
+                    'handle': entity.dxf.handle, 'layer': entity.dxf.layer,
+                    'reason': 'fewer_than_three_distinct_points_after_v1_coordinate_rounding',
+                    'translated_points': translated_points,
+                })
+                print(f'Warning: rejected degenerate room outline {entity.dxf.handle} on {entity.dxf.layer}')
+                continue
 
             if dist(translated_points[0], translated_points[-1]) > 1e-5:
                 translated_points.append(translated_points[0])
@@ -530,13 +578,19 @@ def build_graph_from_dxf(dxf_input=None):
     base_name = os.path.splitext(os.path.basename(dxf_input))[0].replace("_annotated", "")
     out_filename = f"{base_name}_gt.jsonld"
 
-    ground_truth_dir = str(settings.gt_dir)
+    ground_truth_dir = str(out_dir or settings.gt_dir)
     os.makedirs(ground_truth_dir, exist_ok=True)
 
     out_path = os.path.join(ground_truth_dir, out_filename)
 
     with open(out_path, 'w', encoding='utf-8') as f:
         json.dump(jsonld_output, f, ensure_ascii=False, indent=2)
+
+    if versioned_geometry_diagnostics:
+        diagnostics_path = os.path.join(ground_truth_dir, f'{base_name}_gt_rejections.json')
+        with open(diagnostics_path, 'w', encoding='utf-8') as f:
+            json.dump({'source': str(dxf_input), 'rejected_room_outlines': rejected_room_outlines,
+                       'annotation_review_required': True}, f, ensure_ascii=False, indent=2)
 
     # Compute the number of topology-connected edges (undirected graph edges = total degree // 2)
     total_edges = sum(len(room['adjacencies']) for room in rooms_data.values()) // 2
@@ -564,7 +618,6 @@ def build_graph_from_dxf(dxf_input=None):
     print("🎨 Generating colored topology preview...")
     for r_id, room in rooms_data.items():
         poly = room['geom']
-        x, y = poly.exterior.xy
 
         # Get the room semantic
         semantic = room['semantic']
@@ -574,7 +627,12 @@ def build_graph_from_dxf(dxf_input=None):
         fc_color = ROOM_COLOR_MAP.get(semantic, "#ADD8E6")  # default light blue
 
         # Draw the filled area
-        ax.fill(x, y, alpha=0.6, fc=fc_color, ec='#404040', lw=1, zorder=1)
+        pieces = list(poly.geoms) if versioned_geometry_diagnostics and poly.geom_type == 'MultiPolygon' else [poly]
+        for piece in pieces:
+            if versioned_geometry_diagnostics and not hasattr(piece, 'exterior'):
+                continue
+            x, y = piece.exterior.xy
+            ax.fill(x, y, alpha=0.6, fc=fc_color, ec='#404040', lw=1, zorder=1)
 
         # Draw the room label (semantic + area)
         centroid = poly.centroid
@@ -588,6 +646,12 @@ def build_graph_from_dxf(dxf_input=None):
     # Draw doors (as-is, highlighted)
     for d_id, door in doors_data.items():
         poly = door['geom']
+        if versioned_geometry_diagnostics and not hasattr(poly, 'exterior'):
+            if poly.geom_type == 'LineString':
+                ax.plot(*poly.xy, color='#C0392B', lw=2, zorder=5)
+            elif poly.geom_type == 'Point':
+                ax.scatter(poly.x, poly.y, color='#C0392B', marker='x', zorder=5)
+            continue
         x, y = poly.exterior.xy
         is_entr = (door['door_type'] == "bldg:EntranceDoor")
         door_color = '#E74C3C' if is_entr else '#FAD7A1'  # entrance doors red, interior doors orange

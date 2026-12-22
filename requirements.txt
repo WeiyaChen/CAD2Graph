@@ -11,7 +11,7 @@ opencv-python>=5.0
 triangle>=2024
 networkx>=3.0
 pyvis>=0.3
-shapely>=2.0
+shapely>=2.1  # ordered Voronoi cells in whole-floor mode (GEOS >= 3.12)
 scikit-learn>=1.5
 
 # Additional dependencies
@@ -20,6 +20,8 @@ owlrl>=7.0
 svgwrite>=1.4
 jsonpickle>=4.0
 httpx>=0.28
+pillow>=10.0
+pymupdf>=1.24
 
 # Python 3.13+ compatibility (cgi/cgitb removed in 3.13 per PEP 594)
 legacy-cgi>=2.6; python_version >= "3.13"

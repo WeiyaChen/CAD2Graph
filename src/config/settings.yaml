@@ -52,7 +52,7 @@ prompt:
 # （旧前缀 CAD_RULE_CHECKER_* 仍然兼容，见 src/config/config.py 的 _read_env）
 spatial:
   contour:
-    algorithm: "CDT"                # 可选：CDT、RGP（别名：RULE_BASED / POLYGONIZE）、VecFloorSeg（别名：VFS）
+    algorithm: "CDT"                # 可选：CDT、RGP、VecFloorSeg、VLMContour
     params:                         # 所有轮廓算法共用的参数
       min_area_mm2: 2000000.0       # 防线1：绝对面积下限（mm²）
       erode_mm: 250.0               # 防线2：形态学负缓冲半径（mm）
@@ -87,37 +87,31 @@ spatial:
         canvas_px: 512                # 渲染画布边长（模型侧期望 512）
         margin_ratio: 0.08            # 画布四周留白比例（相对图纸长边）
         wall_thickness_mm: 0.0        # 墙中线膨胀厚度；0 = 用中线直接三角化
-        # 延长上界：每段墙的端点最多沿自身方向延长这么多倍边长（= 作者的
-        # EXTEND_UPPER_BOUND，vendored 源码里被注释掉了）。延长线在 graphCrune 里是
-        # 区域生长的屏障，直接决定候选房间面的粒度。
-        # 39 张实测（同一份代码，只变这个参数）：k=3.0 coverage 0.470 / one_to_one 0.330；
-        # k=1.5 coverage 0.414 / one_to_one 0.302（mIoU 反而高 3.6pt，因为多出来的
-        # 是精度较低的边缘轮廓）。早期按“墨迹占比”选 1.5 是错的，用作者的原值 3.0。
-        # 0 = 完全不做延长（最干净但失去封堵缝隙的能力）。
-        max_extend_ratio: 3.0
+        adapter_mode: "candidate"     # A/B 门控胜出方案；current 保留用于回退与复现
+        max_extend_ratio: 3.0          # 仅 candidate 生效；墙端点最大延伸倍数
         simplify_tol_mm: 0.0          # 输出轮廓 Douglas-Peucker 简化容差；0 = 不简化
-        # 后处理只负责"把模型认出来的东西如实画出来"，不做几何美化/过滤
-        # （详见 src/spatial/vecfloorseg/postprocess.py 开头的红线）。
-        # true = 套用 CDT/RGP 那套形状门槛（<2㎡ / 250mm 腐蚀 / 短边 600mm / 紧凑度），
-        # 那会把模型认对的小房间、窄走廊当"墙缝"删掉，属于替模型改结论，故默认关。
-        apply_shape_filter: false
         timeout_s: 1800               # 单张图纸推理子进程超时（秒）
         # work_root: ""               # 临时工作目录父目录；留空 -> 系统临时目录
         # keep_workdir: false         # true = 保留临时目录（调试用，会打印路径）
-        # keep_labels: [3, 4, 5]      # 调试用：只保留这些类别；留空 -> 用作者的实例口径
-        #                              #   {1,3,4,5,6,7,9,10,11}（background/墙/栏杆不算空间）
+        # keep_labels: [3, 4, 5]      # 调试用：只保留这些类别；留空 -> 只保留房间类别
         #                              #   0背景 1室外 2墙 3厨房 4餐厅 5卧室 6卫浴 7玄关
         #                              #   8栏杆 9储物 10车库 11走廊
         #                              # 提示：旧权重只预测 0/2 时可用 [0, 2] 看到模型原始输出
 
+      VLMContour:
+        max_pages: 1
+        max_side: 1600
+
   classification:
-    algorithm: "LLMMultiStage"      # 可选：LLMMultiStage、TextMatching、SAGEE（别名：SAGE / SAGE_E）
+    algorithm: "LLMMultiStage"      # 可选：LLMMultiStage、TextMatching、SAGEE、VLMClassifier
     params:
       match_tolerance_mm: 0.0       # 文字锚点允许的落位容差（mm），0 = 严格包含
       min_confidence: 0.5           # 低于该置信度的预测会被丢弃
       # text_normalizer: "Dictionary"        # 可选：覆盖算法自身的文本归一化实现
       # text_normalizer_params: {}           # 传给文本归一化算法的参数
     algorithm_params:               # 同上：按算法名分组的分类专属参数
+      LLMMultiStage:
+        topology_context_mode: "enriched"  # weak 仅用于语义拓扑消融
       # SAGEE：图神经网络分类器（纯几何 + 拓扑，不读图纸文字）。
       # 需要一套与权重同名的产物：<weights>.npz / .norm.json / .labels.json。
       # 推荐用环境变量，不要把绝对路径提交进仓库：SAGEE_WEIGHTS / SAGEE_NORM / SAGEE_LABELS。
@@ -128,5 +122,8 @@ spatial:
         min_confidence: 0.0         # ⚠️ 实测不要抬高：0.5 会让准确率 0.378->0.321、
                                     # 覆盖率 0.680->0.461、macro-F1 也降（见 docs §6.6）。
                                     # SAGE-E 的 softmax 分布偏平，阈值只会砍掉正确答案。
+      VLMClassifier:
+        min_confidence: 0.0
+        max_side: 1600
       # TextMatching:
       #   match_tolerance_mm: 50.0

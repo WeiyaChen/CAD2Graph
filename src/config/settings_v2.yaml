@@ -1,0 +1,128 @@
+# v2 profile; processing parameters match settings.yaml (v1).
+input_data:
+  dxf: ../03_数据/cad_dataset_v2/raw
+  svg: input_data/v2/svg
+  dxf_gt: ../03_数据/cad_dataset_v2/annotated
+  pickle: input_data/v2/pickle
+model:
+  save_dir: models/v2/checkpoints
+runtime:
+  run_mode: SINGLE
+  target_dir: ''
+  target_file: 2suite (1).svg
+  jsonld_dir: output/v2/jsonld
+  sample_input_jsonld: apartment_semantic_suites.jsonld
+  sample_output_jsonld: apartment_semantic_suites_geo.json
+  sample_visualization_input: sample.jsonld
+  sample_visualization_output: sample.png
+llm:
+  api_key: ''
+  base_url: https://open.bigmodel.cn/api/paas/v4/
+  model: glm-4-flash
+output:
+  jsonld: output/v2/jsonld
+  viz: output/v2/viz
+  gt: output/v2/gt
+  html: output/v2/html
+  processed: output/v2/processed
+evaluation:
+  gt_jsonld: output/v2/gt/2suite (1)_gt.jsonld
+  sys_jsonld: output/v2/jsonld/2suite (1).jsonld
+  gt_svg: ''
+  sys_svg: sample_modified.svg
+prompt:
+  prompt_config_dir: prompt/prompt_config_v2.txt
+spatial:
+  contour:
+    algorithm: CDT
+    params:
+      min_area_mm2: 2000000.0
+      erode_mm: 250.0
+      min_width_mm: 600.0
+      min_compactness: 0.08
+      min_solidity: 0.25
+      virtual_blocker_dist_tol_mm: 300.0
+      virtual_blocker_max_len_mm: 3500.0
+      virtual_blocker_angle_tol_deg: 0.0
+    algorithm_params:
+      RGP:
+        coord_precision_mm: 1.0
+        dup_tol_mm: 1.0
+        snap_tol_mm: 10.0
+        collinear_angle_tol_deg: 1.0
+        collinear_offset_tol_mm: 1.0
+        max_gap_mm: 3000.0
+        gap_angle_tol_deg: 10.0
+      VecFloorSeg:
+        device: cuda:0
+        canvas_px: 512
+        margin_ratio: 0.08
+        wall_thickness_mm: 0.0
+        adapter_mode: candidate
+        max_extend_ratio: 3.0
+        simplify_tol_mm: 0.0
+        timeout_s: 1800
+      VLMContour:
+        max_pages: 1
+        max_side: 1600
+  classification:
+    algorithm: LLMMultiStage
+    params:
+      match_tolerance_mm: 0.0
+      min_confidence: 0.5
+    algorithm_params:
+      LLMMultiStage:
+        topology_context_mode: enriched
+      SAGEE:
+        min_confidence: 0.0
+      VLMClassifier:
+        min_confidence: 0.0
+        max_side: 1600
+dataset:
+  version: v2
+  gt_layer_overrides:
+    "GT-储藏室": StorageRoom
+    GT_公共走道: PublicCorridor
+    GT_公共过道: PublicCorridor
+    GT_公区走道: PublicCorridor
+    GT_储藏室: StorageRoom
+    GT_水电机房: EquipmentRoom
+    GT_WATERROOM: EquipmentRoom
+    GT_水机房: EquipmentRoom
+    GT_ELECTRICALROOM: EquipmentRoom
+    GT_电机房: EquipmentRoom
+  text_dictionary_overrides:
+    水井: EquipmentRoom
+    电井: EquipmentRoom
+    水暖井: EquipmentRoom
+    水机房: EquipmentRoom
+    电机房: EquipmentRoom
+    水电机房: EquipmentRoom
+    配电间: EquipmentRoom
+    电气间: EquipmentRoom
+    公共走道: PublicCorridor
+    公共过道: PublicCorridor
+    公区走道: PublicCorridor
+  label_folding_overrides:
+    WaterRoom: EquipmentRoom
+    ElectricalRoom: EquipmentRoom
+    VentilationRoom: EquipmentRoom
+  standard_space_types:
+  - Bedroom
+  - LivingRoom
+  - Kitchen
+  - Bathroom
+  - Balcony
+  - Corridor
+  - Entrance
+  - Garden
+  - DiningRoom
+  - ElevatorShaft
+  - StorageRoom
+  - Stairwell
+  - Cloakroom
+  - StudyRoom
+  - SunRoom
+  - EquipmentRoom
+  - VentilationRoom
+  - PublicCorridor

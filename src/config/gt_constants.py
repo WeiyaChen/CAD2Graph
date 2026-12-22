@@ -32,6 +32,13 @@ LAYER_SEMANTIC_MAP = {
     "GT_VENTILATIONROOM": "VentilationRoom", "GT_风机房": "VentilationRoom"
 }
 
+# Dataset-specific aliases are selected before importing the processing pipeline.
+# The original settings.yaml has no overrides and preserves v1 behavior.
+from src.config.config import settings as _dataset_settings
+LAYER_SEMANTIC_MAP.update(
+    _dataset_settings._get_section('dataset').get('gt_layer_overrides', {})
+)
+
 # Layers representing doors
 DOOR_LAYERS = ["GT_DOOR", "GT_门"]
 

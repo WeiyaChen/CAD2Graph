@@ -110,9 +110,15 @@ else
         --index-url "https://download.pytorch.org/whl/${CUDA_TAG}" \
         --extra-index-url "$MIRROR" \
         "${TORCH_PKGS[@]}"
-    python -m pip install \
-        torch_scatter torch_sparse torch_cluster torch_spline_conv \
-        -f "https://data.pyg.org/whl/torch-${TORCH_VER}+${CUDA_TAG}.html"
+    # Limit resolution to the matching prebuilt wheels. Otherwise pip may
+    # prefer newer source releases and try to compile against the host CUDA
+    # toolkit (which can differ from torch's cu117 runtime).
+    python -m pip install --no-index --no-deps --only-binary=:all: \
+        -f "https://data.pyg.org/whl/torch-${TORCH_VER}+${CUDA_TAG}.html" \
+        'torch_scatter==2.1.1+pt113cu117' \
+        'torch_sparse==0.6.17+pt113cu117' \
+        'torch_cluster==1.6.1+pt113cu117' \
+        'torch_spline_conv==1.2.2+pt113cu117'
 fi
 
 # --------------------------------------------------------- 3) runtime deps
@@ -127,7 +133,9 @@ fi
 #   NOTE torch_geometric/data/dataset.py uses the removed np.bool
 #        => numpy MUST stay < 1.24
 say "[3/8] runtime deps (numpy / pillow / tqdm / yacs / networkx / fsspec / ogb)"
-python -m pip install -i "$MIRROR" "numpy==1.23.5" pillow tqdm yacs networkx fsspec
+python -m pip install -i "$MIRROR" "numpy==1.23.5" \
+    "scikit-learn==1.3.2" pillow tqdm yacs networkx fsspec \
+    aiohttp jinja2 pyparsing psutil
 # --no-deps so ogb does not drag torch to a newer version
 python -m pip install -i "$MIRROR" --no-deps "ogb==1.3.6" outdated
 
@@ -150,7 +158,7 @@ say "[4/8] clean torch-geometric 2.6.1"
 python -m pip install -i "$MIRROR" --force-reinstall --no-deps "torch-geometric==2.6.1"
 
 # --------------------------------------------------- 5) targeted overlay
-say "[5/8] targeted overlay: torch_geometric/{graphgym,nn}"
+say "[5/8] targeted overlay: graphgym + custom MyDeepGCNLayer"
 SP="$(python -c 'import site; print(site.getsitepackages()[-1])')"
 echo "site-packages = $SP"
 python - "$VF" "$SP" <<'PY'
@@ -159,7 +167,7 @@ import shutil
 import sys
 
 src_root, site_packages = sys.argv[1], sys.argv[2]
-for sub in ('graphgym', 'nn'):
+for sub in ('graphgym',):
     src = os.path.join(src_root, 'torch_geometric', sub)
     dst = os.path.join(site_packages, 'torch_geometric', sub)
     n = 0
@@ -175,6 +183,21 @@ for sub in ('graphgym', 'nn'):
             shutil.copy2(s, d)
             n += 1
     print('  overlaid %-9s = %d files' % (sub, n))
+
+# Keep the published PyG 2.6.1 nn package intact. The vendored nn tree is an
+# older partial copy: replacing all of it removes public exports such as
+# SumAggregation and normalization_resolver. Only MyDeepGCNLayer is unique.
+src = os.path.join(src_root, 'torch_geometric', 'nn', 'models', 'deepgcn.py')
+dst = os.path.join(site_packages, 'torch_geometric', 'nn', 'models', 'deepgcn.py')
+shutil.copy2(src, dst)
+init_path = os.path.join(site_packages, 'torch_geometric', 'nn', 'models', '__init__.py')
+with open(init_path, 'r', encoding='utf-8') as stream:
+    content = stream.read()
+if 'from .deepgcn import MyDeepGCNLayer' not in content:
+    with open(init_path, 'a', encoding='utf-8') as stream:
+        stream.write('\nfrom .deepgcn import MyDeepGCNLayer\n')
+        stream.write('__all__.append("MyDeepGCNLayer")\n')
+print('  custom nn  = MyDeepGCNLayer')
 PY
 
 # ------------------------------------- 6) PyG>=2.3 compatibility shim

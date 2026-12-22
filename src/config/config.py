@@ -71,7 +71,8 @@ if not (os.environ.get(ENV_PREFIX + 'SKIP_DOTENV')
 # 2. 定义配置类
 # ==========================================
 class Settings:
-    def __init__(self, config_file="src/config/settings.yaml"):
+    def __init__(self, config_file=None):
+        config_file = config_file or os.environ.get('CAD2GRAPH_CONFIG', 'src/config/settings.yaml')
         self.config_path = PROJECT_ROOT / config_file if not Path(config_file).is_absolute() else Path(config_file)
 
         # 加载 YAML (需要 pip install PyYAML)

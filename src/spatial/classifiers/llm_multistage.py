@@ -31,6 +31,10 @@ DEFAULT_FALLBACK_INFERENCE: dict[str, list[str]] = {
 #: 默认使用的文本归一化算法。
 DEFAULT_NORMALIZER_ALGORITHM = "LLM"
 
+#: 阶段 3 默认使用语义化拓扑上下文。``weak`` 仅用于严格消融。
+DEFAULT_TOPOLOGY_CONTEXT_MODE = "enriched"
+TOPOLOGY_CONTEXT_MODES = frozenset({"weak", "enriched"})
+
 
 @SPACE_TYPE_CLASSIFIERS.register(
     "LLMMultiStage", aliases=("LLM", "MULTISTAGE", "LLM_MULTI_STAGE")
@@ -64,6 +68,7 @@ class LLMMultiStageClassifier(ISpaceTypeClassifier):
         prompt_config_path: str | os.PathLike | None = None,
         match_tolerance_mm: float = 0.0,
         min_confidence: float = 0.5,
+        topology_context_mode: str = DEFAULT_TOPOLOGY_CONTEXT_MODE,
         fallback_inference: Mapping[str, Sequence[str]] | None = None,
         gateway: LLMJsonGateway | None = None,
     ):
@@ -72,6 +77,12 @@ class LLMMultiStageClassifier(ISpaceTypeClassifier):
         self.prompt_config_path = prompt_config_path
         self.match_tolerance_mm = float(match_tolerance_mm or 0.0)
         self.min_confidence = float(min_confidence)
+        self.topology_context_mode = str(topology_context_mode).strip().lower()
+        if self.topology_context_mode not in TOPOLOGY_CONTEXT_MODES:
+            raise ValueError(
+                "topology_context_mode must be one of %s, got %r"
+                % (sorted(TOPOLOGY_CONTEXT_MODES), topology_context_mode)
+            )
         self.fallback_inference = {
             key: list(value)
             for key, value in (
@@ -131,6 +142,7 @@ class LLMMultiStageClassifier(ISpaceTypeClassifier):
     # 阶段 1：文本归一化
     # ------------------------------------------------------------------
     def _normalize_texts(self, texts: Sequence[TextAnnotation]) -> list[TextAnnotation]:
+        self.last_text_mapping = {}
         if not texts:
             return []
 
@@ -144,6 +156,7 @@ class LLMMultiStageClassifier(ISpaceTypeClassifier):
             return []
 
         mapping = self.text_normalizer.normalize(unique_texts)
+        self.last_text_mapping = dict(mapping)
 
         annotations: list[TextAnnotation] = []
         for item in texts:
@@ -181,7 +194,9 @@ class LLMMultiStageClassifier(ISpaceTypeClassifier):
             f"\n[Stage 3] Found {len(unmatched)} spaces without text labels, "
             "starting commonsense reasoning..."
         )
-        context_data = self._build_inference_context(unmatched, components, adjacency)
+        context_data = self._build_inference_context(
+            unmatched, components, adjacency, predictions
+        )
         prompt = build_inference_prompt(context_data, self._resolve_prompt_path())
         fallback_json = json.dumps(self.fallback_inference, ensure_ascii=False)
         inferred_types = self.gateway.ask_json(prompt, fallback_json)
@@ -212,9 +227,36 @@ class LLMMultiStageClassifier(ISpaceTypeClassifier):
         contours: Sequence[SpatialContour],
         components: Sequence[SpatialComponent],
         adjacency: Mapping[str, Sequence[str]] | None,
+        predictions: Sequence[SpaceTypePrediction] = (),
     ) -> dict[str, dict]:
         """剥离冗余几何，提炼大模型推理所需的"纯文本"上下文。"""
         component_labels = {component.uid: component.specific_type for component in components}
+        known_types: dict[str, list[str]] = {}
+        for prediction in predictions:
+            labels = known_types.setdefault(prediction.contour_id, [])
+            for label in prediction.types:
+                normalized = str(label).strip()
+                if normalized and normalized not in labels:
+                    labels.append(normalized)
+
+        door_pairs: set[frozenset[str]] = set()
+        for component in components:
+            if str(component.category or "").strip().lower() != "door":
+                continue
+            node = (component.properties or {}).get("node") or {}
+            raw_interfaces = node.get("bot:interfaceOf") or []
+            if isinstance(raw_interfaces, (str, Mapping)):
+                raw_interfaces = [raw_interfaces]
+            interface_ids: list[str] = []
+            for ref in raw_interfaces:
+                ref_id = ref.get("@id") if isinstance(ref, Mapping) else ref
+                ref_id = str(ref_id or "").strip()
+                if ref_id and ref_id not in interface_ids:
+                    interface_ids.append(ref_id)
+            for index, first in enumerate(interface_ids):
+                for second in interface_ids[index + 1:]:
+                    door_pairs.add(frozenset((first, second)))
+
         inference_tasks: dict[str, dict] = {}
 
         for contour in contours:
@@ -228,10 +270,25 @@ class LLMMultiStageClassifier(ISpaceTypeClassifier):
                     continue
                 furniture_labels.append(label)
 
+            neighbor_ids = resolve_neighbors(contour, adjacency)
+            if self.topology_context_mode == "weak":
+                neighbors: list = neighbor_ids
+            else:
+                neighbors = [
+                    {
+                        "id": neighbor_id,
+                        "known_types": list(known_types.get(neighbor_id, ())),
+                        "connected_by_door": (
+                            frozenset((contour.id, neighbor_id)) in door_pairs
+                        ),
+                    }
+                    for neighbor_id in neighbor_ids
+                ]
+
             inference_tasks[contour.id] = {
                 "area_sqm": contour.area_sqm if contour.area_sqm is not None else 0,
                 "furniture": furniture_labels,
-                "neighbors": resolve_neighbors(contour, adjacency),
+                "neighbors": neighbors,
             }
         return inference_tasks
 

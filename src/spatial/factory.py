@@ -39,6 +39,9 @@ def create_contour_extractor(
     algorithm: str | None = None,
     params: Mapping[str, Any] | None = None,
     config: SpatialPipelineConfig | None = None,
+    *,
+    llm_client: Any = None,
+    llm_model: str | None = None,
 ) -> ISpatialContourExtractor:
     """创建空间轮廓提取算法实例。
 
@@ -53,7 +56,11 @@ def create_contour_extractor(
     # settings.yaml 里为该算法写的 algorithm_params 分组不会被丢掉。
     merged = resolved.contour_params_for(name)
     merged.update(params or {})
-    return CONTOUR_EXTRACTORS.create(name, params=merged)
+    return CONTOUR_EXTRACTORS.create(
+        name,
+        params=merged,
+        services={"llm_client": llm_client, "llm_model": llm_model or _default_llm_model()},
+    )
 
 
 def create_space_type_classifier(

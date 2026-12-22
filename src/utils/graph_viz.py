@@ -1,7 +1,6 @@
 import json
 import os
 import networkx as nx
-from pyvis.network import Network
 
 
 class BotGraphVisualizer:
@@ -56,6 +55,7 @@ class BotGraphVisualizer:
         folder = os.path.dirname(filepath)
         if folder and not os.path.exists(folder): os.makedirs(folder)
 
+        from pyvis.network import Network
         net = Network(height="600px", width="100%", bgcolor="#ffffff", notebook=False)
         net.from_nx(self.G)
         net.toggle_physics(True)

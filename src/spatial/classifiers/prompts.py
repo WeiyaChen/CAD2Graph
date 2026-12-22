@@ -29,6 +29,12 @@ STANDARD_SPACE_TYPES: tuple[str, ...] = (
     "VentilationRoom",
 )
 
+from src.config.config import settings as _dataset_settings
+_dataset_config = _dataset_settings._get_section('dataset')
+STANDARD_SPACE_TYPES = tuple(
+    _dataset_config.get('standard_space_types', STANDARD_SPACE_TYPES)
+)
+
 #: 大模型系统提示词。
 SYSTEM_PROMPT = (
     "You are a top-tier BIM data compliance review expert. "
@@ -54,7 +60,7 @@ def build_cleaning_prompt(raw_texts: Sequence[str]) -> str:
 
 
 def build_inference_prompt(context_data: Any, template_path: str | os.PathLike | None = None) -> str:
-    """任务 B：根据面积/家具/邻接关系推断未标注房间的功能。"""
+    """任务 B：根据面积/家具/语义拓扑上下文推断未标注房间功能。"""
     context_str = dumps_context(context_data)
     if template_path and os.path.exists(template_path):
         with open(template_path, "r", encoding="utf-8") as f:

@@ -78,50 +78,25 @@ IMG_SIZE = 512            # released images are 512x512 RGBA
 # valid class id is fine and the main head is unaffected.
 SYNTHETIC_LABEL = 0
 
-#: 延长不得超过自身边长的这么多倍（= 作者的 ``EXTEND_UPPER_BOUND``，vendored 源码里被
-#: 注释掉了，这里用 ``calInsecPt`` 返回的 ``coeffLambda`` 把它恢复回来）。
-#:
-#: ``Utils/extendWall.py`` 对每个二度顶点，把它较长那条边的**无限延长线**与最近的
-#: 其它线段求交，再从顶点连一条到交点的线段，目的是把墙与墙之间的缝堵上。要紧的是：
-#: ``graphCrune`` 的区域生长屏障就是 ``walls['segments']``（延长线也在里面），所以
-#: **延长线直接决定候选房间面的粒度** —— 延长得越多，面越细，越接近训练分布。
-#: 不设上界时，中线输入会把延长线一路推到合成的 ``pointsBdary`` 画布边框上。
-#:
-#: ⚠️ **这个值是量出来的，不是眼看的。** 早先曾据"墨迹占比"把上界收到 1.5，理由是
-#: 作者的值 3 是针对 CubiCasa 墙带多边形边的、对中线过宽。那套视觉指标**误导了判断**：
-#: 修好门窗槽位与后处理之后重测（39 张，同一份代码，只变这一个参数）：
-#:
-#:     k=1.5   n_sys 1181  count_ratio 0.616  coverage 0.414  one_to_one 0.302  mIoU 0.658
-#:     k=3.0   n_sys 1528  count_ratio 0.798  coverage 0.470  one_to_one 0.330  mIoU 0.622
-#:
-#: k=3.0 在房间级口径上全面更好，只让 mIoU 掉 3.6pt（多出来的是精度较低的边缘轮廓）。
-#: 区域级指标才是端到端的分母，而且 3.0 正是作者的原值，所以用 3.0。
-#: ``0`` = 完全不做延长。
-MAX_EXTEND_RATIO = 3.0
-
 
 @contextlib.contextmanager
-def _bounded_extensions(max_ratio):
-    """在 ``extendCornerWall`` 期间把 ``calInsecPt`` 限制在 ``max_ratio`` 倍边长内。
+def bounded_extensions(max_ratio):
+    """Temporarily cap extension length without modifying vendored sources."""
+    from Utils import extendWall as extend_wall_module
 
-    ``extendCornerWall`` 是从**它自己模块的全局名字**上解析 ``calInsecPt`` 的，所以要
-    改的是那个已加载模块的属性，vendored submodule 本身不动。
-    """
-    from Utils import extendWall as _ew
+    real = extend_wall_module.calInsecPt
 
-    _real = _ew.calInsecPt
+    def bounded(a1, a2, b1, b2):
+        ok, x, y, ratio = real(a1, a2, b1, b2)
+        if ok and ratio > max_ratio:
+            return False, 0, 0, ratio
+        return ok, x, y, ratio
 
-    def _bounded(a1, a2, b1, b2):
-        ok, x, y, lam = _real(a1, a2, b1, b2)
-        if ok and lam > max_ratio:
-            return False, 0, 0, lam
-        return ok, x, y, lam
-
-    _ew.calInsecPt = _bounded
+    extend_wall_module.calInsecPt = bounded
     try:
         yield
     finally:
-        _ew.calInsecPt = _real
+        extend_wall_module.calInsecPt = real
 
 
 # --------------------------------------------------------------------------- #
@@ -197,7 +172,7 @@ def quad_vertex_ids(vertices_by_coord, quads):
     out = []
     for quad in quads:
         ids = []
-        for p in open_ring(quad):
+        for p in quad:
             key = (int(round(p[0])), int(round(p[1])))
             if key in vertices_by_coord:
                 ids.append(vertices_by_coord[key][0])
@@ -227,26 +202,35 @@ def vertex_coord_map(vertices_dict):
 # the adapted ``worker()``
 # --------------------------------------------------------------------------- #
 def build_sample(spec):
+    mode = str(spec.get('adapter_mode', 'candidate')).strip().lower()
+    if mode not in {'current', 'candidate'}:
+        raise ValueError('unknown adapter_mode: %r' % mode)
     canvas_w, canvas_h = int(spec['canvas']['w']), int(spec['canvas']['h'])
     walls_px = spec['walls_px']
-    door_quads = spec['doors_px']       # fed into the "pDoors" slot  (see header)
-    window_quads = spec['windows_px']   # fed into the "pWindows" slot
+    door_quads = spec['doors_px']
+    window_quads = spec['windows_px']
+    if mode == 'candidate':
+        # Specs written before adapter modes stored closed rings and no slot arrays.
+        slot_doors = spec.get('slot_doors_px') or [open_ring(q) for q in window_quads]
+        slot_windows = spec.get('slot_windows_px') or [open_ring(q) for q in door_quads]
+    else:
+        slot_doors, slot_windows = door_quads, window_quads
 
     vertices_dict = build_vertices_dict(walls_px, window_quads, door_quads,
                                         canvas_w, canvas_h)
     coord_of = vertex_coord_map(vertices_dict)
-    # ⚠️ 必须按**作者的槽位语义**填：作者把 ``<g id="Window">`` 塞进 ``primitiveDoors``、
-    # ``<g id="Door">`` 塞进 ``primitiveWindows``（``SvgProcessing_CubiCasa.py:179-181``），
-    # 所以模型学到的约定是 ``DOORTYPE(2)`` ↔ **窗**、``WINDOWTYPE(3)`` ↔ **门**。
-    # 两个槽位放反，等于每次都喂错类型特征（窗当门、门当窗）。
-    p_doors = quad_vertex_ids(vertices_dict, window_quads)   # pDoors 槽 == 窗
-    p_windows = quad_vertex_ids(vertices_dict, door_quads)   # pWindows 槽 == 门
+    p_doors = quad_vertex_ids(vertices_dict, slot_doors)
+    p_windows = quad_vertex_ids(vertices_dict, slot_windows)
     excluded = [i for q in (p_doors + p_windows) for i in q]
 
     # ---- delaunayTriangulation (verbatim flow, image lookup removed) --------
     vertices, edge_index = isLineIntersection(vertices_dict, scaleCoeff=SCALE_COEFF)
     walls = dict(vertices=vertices, segments=edge_index)
-    with _bounded_extensions(float(spec.get('max_extend_ratio', MAX_EXTEND_RATIO))):
+    if mode == 'candidate':
+        extension_context = bounded_extensions(float(spec.get('max_extend_ratio', 3.0)))
+    else:
+        extension_context = contextlib.nullcontext()
+    with extension_context:
         walls, extend_walls = extendCornerWall(
             walls, min(canvas_w - 1, canvas_h - 1), scaleCoeff=SCALE_COEFF,
             excludeVIdxes=excluded,
@@ -292,10 +276,8 @@ def build_sample(spec):
         'p_windows': p_windows,
         'vertices_dict': vertices_dict,
         'coord_of': coord_of,
-        #: ``extendCornerWall`` 新加的封缝线段（索引对，指向 ``walls['vertices']``）。
-        #: 它们相当于 CDT/RGP 的“虚拟封口边”：算法自己合成、用来把墙之间的缝堵上。
-        #: 只用于可视化（导出到 triangles.npz），训练/推理不用。
         'extend_walls': extend_walls,
+        'adapter_mode': mode,
     }
 
 
@@ -314,13 +296,12 @@ def render_image(result, canvas_w, canvas_h, out_png, img_size=IMG_SIZE):
     v_dict = result['vertices_dict']
     coord_of = result['coord_of']
 
-    # ⚠️ ``walls`` / ``seg_walls`` 的坐标已被 ``isLineIntersection`` 放大过
-    # ``SCALE_COEFF`` 倍（作者的设计），必须除回来。作者的 ``worker()`` 不设
-    # ``xlim``/``ylim``，靠 matplotlib 自适应数据范围，所以倍数无所谓；这里显式
-    # 钉死了像素视口，不除回来会把整张图推到画布外（只剩画布边框看得见）。
-    # ``coord_of`` 来自未缩放的 ``vertices_dict``，本来就是像素坐标。
+    candidate = result.get('adapter_mode') == 'candidate'
+
     def seg_pts(vertex_array, segment_list):
-        va = np.asarray(vertex_array, dtype=float) / float(SCALE_COEFF)
+        va = np.asarray(vertex_array, dtype=float)
+        if candidate:
+            va = va / float(SCALE_COEFF)
         out = []
         for a, b in segment_list:
             out.append([va[int(a)], va[int(b)]])
@@ -333,23 +314,30 @@ def render_image(result, canvas_w, canvas_h, out_png, img_size=IMG_SIZE):
     ax.set_aspect('equal')
     ax.axis('off')
 
-    # 红色必须**先画**：这是完整约束三角化的 segment 列表（发布版图片里有，
-    # 公开脚本里没有）。作者的 worker 就是先铺底图再画门窗图元，所以黑色墙线
-    # 和黑/蓝门窗四边形能压在上面；红色最后画会把它们全部盖掉，整张图变成纯红。
-    ax.add_collection(LineCollection(
-        seg_pts(seg_walls['vertices'], seg_walls['segments']),
-        colors='red', linewidths=0.5, zorder=1))
+    if candidate:
+        ax.add_collection(LineCollection(
+            seg_pts(seg_walls['vertices'], seg_walls['segments']),
+            colors='red', linewidths=0.5, zorder=1))
     # black: wall PSLG after extension
     ax.add_collection(LineCollection(seg_pts(walls['vertices'], walls['segments']),
-                                     colors='black', linewidths=0.5, zorder=2))
+                                     colors='black', linewidths=0.5,
+                                     zorder=(2 if candidate else 1)))
     # black: the "pDoors" slot == WINDOWS (author's swap)
     for quad in result['p_doors']:
         pts = np.array([coord_of[i] for i in quad] + [coord_of[quad[0]]], dtype=float)
-        ax.plot(pts[:, 0], pts[:, 1], color='black', linewidth=0.5, zorder=2)
+        ax.plot(pts[:, 0], pts[:, 1], color='black', linewidth=0.5,
+                zorder=(3 if candidate else 2))
     # blue: the "pWindows" slot == DOORS
     for quad in result['p_windows']:
         pts = np.array([coord_of[i] for i in quad] + [coord_of[quad[0]]], dtype=float)
-        ax.plot(pts[:, 0], pts[:, 1], color='blue', linewidth=0.5, zorder=3)
+        ax.plot(pts[:, 0], pts[:, 1], color='blue', linewidth=0.5,
+                zorder=(3 if candidate else 2))
+    # red: the full constrained-triangulation segment list (present in the
+    # released images, absent from the published script)
+    if not candidate:
+        ax.add_collection(LineCollection(
+            seg_pts(seg_walls['vertices'], seg_walls['segments']),
+            colors='red', linewidths=0.5))
 
     fig.canvas.draw()
     try:

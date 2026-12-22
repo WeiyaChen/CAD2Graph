@@ -178,7 +178,8 @@ class UIHandler(BaseHTTPRequestHandler):
                 return
 
             dxf_path = self._resolve_dxf_path(data.get('dxfFile') or '')
-            output_dir = data.get('outputDir') or 'output/jsonld'
+            default_dir = str(settings.jsonld_dir) if data.get('wholeFloor') is True else 'output/jsonld'
+            output_dir = data.get('outputDir') or default_dir
             if not dxf_path:
                 self._send_json({'ok': False, 'error': f'DXF file not found: {data.get("dxfFile")}'}, 404)
                 return
@@ -195,8 +196,10 @@ class UIHandler(BaseHTTPRequestHandler):
                 return
 
             output_dir_path = self._abs_output_dir(output_dir)
-            run = self._run_parsing_single(base_name + '.svg', output_dir, contour_algo, classifier_algo)
-            self._record_run(output_dir_path, base_name, contour_algo, classifier_algo, run['returnCode'])
+            run = self._run_parsing_single(base_name + '.svg', output_dir, contour_algo, classifier_algo,
+                                           whole_floor=data.get('wholeFloor') is True)
+            self._record_run(output_dir_path, base_name, contour_algo, classifier_algo, run['returnCode'],
+                             whole_floor=data.get('wholeFloor') is True)
             viz_dir = Path(settings.viz_dir)
             if run['returnCode'] == 0:
                 self._invalidate_kg_cache(base_name)
@@ -693,7 +696,7 @@ class UIHandler(BaseHTTPRequestHandler):
                 replay = True
             # 缺少 raw/svg 时回退到最终图谱（final-only）
 
-        if not out_html.exists():
+        if not out_html.exists() or out_html.stat().st_mtime < max(final_path.stat().st_mtime, (ROOT/'src/utils/kg_browser.py').stat().st_mtime):
             try:
                 from src.utils import kg_browser
                 if replay:
@@ -710,13 +713,15 @@ class UIHandler(BaseHTTPRequestHandler):
                          'suffix': suffix, 'html': _repo_rel(out_html),
                          'jsonld': _repo_rel(final_path)})
 
-    def _run_parsing_single(self, svg_name, output_dir, contour_algo=None, classifier_algo=None):
+    def _run_parsing_single(self, svg_name, output_dir, contour_algo=None, classifier_algo=None, whole_floor=False):
         """Run the parsing pipeline (main.py SINGLE mode) as a subprocess."""
         cmd = [sys.executable, '-m', 'src.main', '--mode', 'SINGLE', '--target-file', svg_name, '--output-dir', output_dir]
         if contour_algo:
             cmd += ['--contour-algo', contour_algo]
         if classifier_algo:
             cmd += ['--classifier-algo', classifier_algo]
+        if whole_floor:
+            cmd.append('--whole-floor')
         env = os.environ.copy()
         env['PYTHONUTF8'] = '1'
         try:
@@ -787,6 +792,8 @@ class UIHandler(BaseHTTPRequestHandler):
                 meta = json.load(fh)
         except Exception:
             return False
+        if meta.get('wholeFloor', False):
+            return False  # This comparison endpoint requests the original pipeline.
         if int(meta.get('returnCode', -1)) != 0:
             return False
         if str(meta.get('contourAlgorithm', '')).upper() != contour_algo.upper():
@@ -798,8 +805,9 @@ class UIHandler(BaseHTTPRequestHandler):
         # 批处理等外部运行可能重写过 jsonld 而未更新 sidecar
         return jsonld_path.stat().st_mtime <= meta_path.stat().st_mtime
 
-    def _record_run(self, output_dir_path, base_name, contour_algo, classifier_algo, return_code):
+    def _record_run(self, output_dir_path, base_name, contour_algo, classifier_algo, return_code, whole_floor=False):
         meta = {
+            'wholeFloor': whole_floor,
             'base': base_name,
             'contourAlgorithm': contour_algo,
             'classifierAlgorithm': classifier_algo,

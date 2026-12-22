@@ -28,7 +28,54 @@ def main() -> int:
     ap = argparse.ArgumentParser(description='CV 混淆矩阵的逐类 F1（无弃权）')
     ap.add_argument('--cv-json', default=os.path.join(root, 'data', 'sagee_cad2graph_core.cv.json'))
     ap.add_argument('--labels', default=os.path.join(root, 'data', 'sagee_cad2graph_core.labels.json'))
+    ap.add_argument('--scores-json', default=None,
+                    help='Use same-protocol Task-2 confusion matrices instead of historical CV')
+    ap.add_argument('--out-markdown', default=None)
+    ap.add_argument('--allow-missing', action='store_true',
+                    help='Emit an interim table for available Task-2 methods only')
     args = ap.parse_args()
+
+    if args.scores_json:
+        with open(args.scores_json, encoding='utf-8') as stream:
+            scores = json.load(stream)
+        classes = scores['label_space']['classes']
+        methods = ('LLMMultiStage', 'SAGEE', 'TextMatching')
+        if args.allow_missing:
+            methods = tuple(method for method in methods if method in scores['type_task'])
+        if not methods:
+            raise ValueError('no Task-2 methods available')
+        lines = ['| Class | Support | ' + ' | '.join(
+            f'{method} P / R / F1' for method in methods) + ' |',
+            '|---|---:|' + '|'.join('---:' for _ in methods) + '|']
+        matrices = {}
+        for method in methods:
+            if method not in scores['type_task']:
+                raise ValueError(f'missing Task-2 results: {method}')
+            cm = np.asarray(scores['type_task'][method]['confusion_matrix'], dtype=np.int64)
+            if cm.shape != (len(classes), len(classes) + 2):
+                raise ValueError(f'invalid confusion matrix for {method}: {cm.shape}')
+            matrices[method] = cm
+        reference_support = matrices[methods[0]].sum(1)
+        if any(not np.array_equal(cm.sum(1), reference_support) for cm in matrices.values()):
+            raise ValueError('Task-2 confusion matrices have different GT support')
+        for idx, cls in enumerate(classes):
+            cells = []
+            for method in methods:
+                cm = matrices[method]
+                tp = int(cm[idx, idx])
+                fp = int(cm[:, idx].sum()) - tp
+                fn = int(cm[idx, :].sum()) - tp  # Includes abstentions and outside labels.
+                precision = tp / (tp + fp) if tp + fp else 0.0
+                recall = tp / (tp + fn) if tp + fn else 0.0
+                f1 = 2 * tp / (2 * tp + fp + fn) if 2 * tp + fp + fn else 0.0
+                cells.append(f'{precision:.3f} / {recall:.3f} / {f1:.3f}')
+            lines.append(f'| {cls} | {reference_support[idx]} | ' + ' | '.join(cells) + ' |')
+        report = '\n'.join(lines) + '\n'
+        print(report)
+        if args.out_markdown:
+            with open(args.out_markdown, 'w', encoding='utf-8') as stream:
+                stream.write(report)
+        return 0
 
     with open(args.cv_json, encoding='utf-8') as f:
         cv = json.load(f)

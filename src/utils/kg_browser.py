@@ -30,7 +30,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import matplotlib.patches as mpatches
 from shapely import wkt
-from shapely.geometry import Polygon, MultiPolygon
+from shapely.geometry import Polygon, MultiPolygon, LineString
+from html import escape
 
 from src.config.config import settings
 
@@ -207,7 +208,13 @@ def extract_membership(graph):
             sid = ref.get("@id") if isinstance(ref, dict) else ref
             if sid:
                 assigned.setdefault(sid, []).append(s["@id"])
-    return {"suites": suites, "space_map": space_map, "assigned": assigned,
+    linear = {}
+    for node in gl:
+        if "bot:Element" in _as_list(node.get("@type")):
+            geom = _wkt_geom(node)
+            if isinstance(geom, LineString) and not geom.is_empty:
+                linear[node["@id"]] = geom
+    return {"linear": linear, "suites": suites, "space_map": space_map, "assigned": assigned,
             "unassigned": [sid for sid in space_map if sid not in assigned],
             "multi": {sid: ids for sid, ids in assigned.items() if len(ids) > 1}}
 
@@ -239,7 +246,7 @@ def _wkt_geom(node):
         g = wkt.loads(str(raw))
     except Exception:
         return None
-    return g if isinstance(g, (Polygon, MultiPolygon)) else None
+    return g if isinstance(g, (Polygon, MultiPolygon, LineString)) else None
 
 
 def _as_polys(geom):
@@ -269,6 +276,9 @@ def detect_anomalies(ms, expected, base=""):
 
 
 def _plot_polygon(ax, geom, facecolor, edgecolor="black", alpha=0.6, lw=1.0, zorder=1, hatch=None):
+    if isinstance(geom, LineString):
+        ax.plot(*geom.xy, color=edgecolor, lw=lw, zorder=zorder, alpha=alpha)
+        return
     for p in (geom.geoms if geom.geom_type == "MultiPolygon" else [geom]):
         x, y = p.exterior.xy
         ax.fill(x, y, fc=facecolor, ec=edgecolor, alpha=alpha, lw=lw, zorder=zorder, hatch=hatch)
@@ -304,6 +314,8 @@ def draw_suite_png(ms, output_path, base_name="", expected=None):
         ax.text(c.x, c.y, f"{s['@id'].split(':')[-1]} ({len(gs)})", ha="center", va="center",
                 fontsize=11, fontweight="bold", color="#222", zorder=12,
                 bbox=dict(facecolor="white", alpha=0.75, edgecolor=color_of[s["@id"]], lw=1.5))
+    for geom in ms.get("linear", {}).values():
+        _plot_polygon(ax, geom, None, edgecolor="#904000", alpha=1, lw=1.7, zorder=8)
     ax.set_aspect("equal")
     title = f"Suite Membership (Space -> Suite) — {base_name or 'System Output'}"
     if expected is not None:
@@ -326,9 +338,10 @@ def draw_suite_png(ms, output_path, base_name="", expected=None):
 def suite_svg_plan(ms):
     geoms = {sid: g for sid, node in ms["space_map"].items()
              if (g := _wkt_geom(node)) is not None}
-    if not geoms:
+    linear = ms.get("linear", {})
+    if not geoms and not linear:
         return ""
-    all_b = [g.bounds for g in geoms.values()]
+    all_b = [g.bounds for g in (*geoms.values(), *linear.values())]
     minx, miny = min(b[0] for b in all_b), min(b[1] for b in all_b)
     maxx, maxy = max(b[2] for b in all_b), max(b[3] for b in all_b)
     pad = max(maxx - minx, maxy - miny) * 0.03 + 1e-6
@@ -365,6 +378,12 @@ def suite_svg_plan(ms):
         parts.append(f'<text x="{tx(c.x):.1f}" y="{ty(c.y):.1f}" text-anchor="middle" font-size="16" '
                      f'font-weight="bold" fill="#222" paint-order="stroke" stroke="#fff" stroke-width="3">'
                      f'{s["@id"].split(":")[-1]} · {len(gs)}</text>')
+    for uid, geom in linear.items():
+        points = " ".join(f"{tx(x):.4f},{ty(y):.4f}" for x, y in geom.coords)
+        safe_id = escape(uid, quote=True)
+        parts.append(f'<polyline data-element="{safe_id}" points="{points}" '
+                     'stroke="#904000" stroke-width="2" vector-effect="non-scaling-stroke" '
+                     f'fill="none"><title>{safe_id}</title></polyline>')
     return (f'<svg id="suite-plan" viewBox="0 0 {maxx - minx:.1f} {maxy - miny:.1f}" '
             f'preserveAspectRatio="xMidYMid meet">' + "".join(parts) + "</svg>")
 
@@ -671,6 +690,11 @@ def process_one(base, raw_path, svg_path, out_dir, use_llm,
     if replay and raw_path and os.path.exists(raw_path):
         raw_graph = load_jsonld(raw_path)
         stages, llm_used = run_pipeline_stages(raw_graph, svg_path, use_llm)
+        stored = Path(final_path) if final_path else settings.jsonld_dir / f"{base}.jsonld"
+        if stored.is_file():
+            final = load_jsonld(stored)
+            if any(x.get("@id", "").startswith("inst:pred_") for x in final.get("@graph", [])):
+                stages.append({"stage": "final", "graph": final})
     else:
         fp = Path(final_path) if final_path else (settings.jsonld_dir / f"{base}.jsonld")
         if not fp.exists():
@@ -746,6 +770,9 @@ def main():
         if not raw_path:
             print("🛑 Need --base or --input")
             sys.exit(1)
+        if args.input and not raw_path.stem.endswith("_raw"):
+            args.final = args.final or raw_path
+            replay = False
         process_one(base, raw_path, svg_path, args.out_dir, args.use_llm,
                     final_path=args.final, suffix=args.suffix, replay=replay)
 

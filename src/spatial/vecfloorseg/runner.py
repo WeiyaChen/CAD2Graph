@@ -70,7 +70,8 @@ def _run(cmd, cwd, timeout, log):
         if proc.stderr.strip():
             log.extend(proc.stderr.strip().splitlines()[-40:])
         raise VecFloorSegError('command failed (rc=%d, %.1fs): %s'
-                               % (proc.returncode, dt, ' '.join(cmd[1:4])))
+                               % (proc.returncode, dt, ' '.join(cmd[1:4]))
+                               + '\n' + '\n'.join(log[-40:]))
     log.append('  rc=0 (%.1fs)' % dt)
     return proc.stdout
 

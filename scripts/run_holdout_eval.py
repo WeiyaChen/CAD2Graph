@@ -34,6 +34,8 @@ import sys
 import time
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
+from scripts.run_benchmark import benchmark_keys  # noqa: E402
+from src.experiment.holdout import load_holdout  # noqa: E402
 
 #: ``2suite#1`` -> ``2suite (1).svg``
 _KEY_RE = re.compile(r'^(?P<family>.+?)#(?P<idx>\d+)$')
@@ -71,6 +73,9 @@ def main() -> int:
     with open(os.path.join(args.folds, 'folds.json'), encoding='utf-8') as f:
         manifest = json.load(f)
 
+    expected = benchmark_keys(os.path.join(root, 'output', 'gt'), ('sample',))
+    route = load_holdout(args.folds, expected,
+                         os.path.join(root, 'data', 'cad2graph_sagee_gtc.labels.json'))
     folds = manifest['folds']
     if args.only_fold:
         folds = [f for f in folds if f['fold'] == args.only_fold]
@@ -88,7 +93,7 @@ def main() -> int:
 
         print('\n===== min_confidence = %.2f -> %s =====' % (thr, out_dir))
         for fold in folds:
-            weights = fold['weights']
+            weights = route[fold['test_keys'][0]]['weights']
             stem = os.path.splitext(weights)[0]
             env = dict(os.environ)
             env['PYTHONIOENCODING'] = 'utf-8'

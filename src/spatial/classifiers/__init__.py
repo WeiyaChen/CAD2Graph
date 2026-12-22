@@ -10,10 +10,14 @@ from .llm_multistage import LLMMultiStageClassifier  # noqa: F401
 from .noop import NoOpClassifier  # noqa: F401
 from .sagee import SageeClassifier  # noqa: F401
 from .text_matching import TextMatchingClassifier  # noqa: F401
+from .text_sagee import TextSageeClassifier  # noqa: F401
+from .vlm import VLMClassifier  # noqa: F401
 
 __all__ = [
     "LLMMultiStageClassifier",
     "NoOpClassifier",
     "SageeClassifier",
     "TextMatchingClassifier",
+    "TextSageeClassifier",
+    "VLMClassifier",
 ]
