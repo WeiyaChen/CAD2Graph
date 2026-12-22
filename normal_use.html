@@ -51,6 +51,7 @@
     <div id="algoSlot"></div>
 
     <h3>③ Start Analysis</h3>
+    <label><input type="checkbox" id="wholeFloor"> Recover the whole floor and link components</label>
     <button class="btn primary" id="runBtn" onclick="runAnalysis()">Start Analysis</button>
     <p class="hint">Runs automatically: DXF→SVG → extraction → topology → semantic enrichment → visualization</p>
 
@@ -128,7 +129,7 @@
     log('Contour: ' + algo.contourAlgo + ' · Classifier: ' + algo.classifierAlgo);
     fetch('/api/run-analysis', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(Object.assign({ dxfFile, outputDir: 'output/jsonld' }, algo))
+      body: JSON.stringify(Object.assign({ dxfFile, wholeFloor: document.getElementById('wholeFloor').checked }, algo))
     }).then(r => r.json()).then(d => {
       btn.disabled = false; btn.textContent = 'Start Analysis';
       if (d.stdout) log(d.stdout.slice(0, 3000));

@@ -641,6 +641,16 @@
             });
         }
 
+        function parseLinearSymbol(wkt) {
+            const match = /^\s*LINESTRING\s*\(([^()]+)\)\s*$/i.exec(wkt);
+            if (!match) return null;
+            const points = match[1].split(',').map(pair => {
+                const [x,y] = pair.trim().split(/\s+/).map(Number);
+                return [x*dxfScale, svgViewBoxH-y*dxfScale];
+            });
+            return points.length >= 2 && points.every(p => p.every(Number.isFinite)) ? points : null;
+        }
+
         function drawFacilityMarker(cx, cy, color, isSelected) {
             let sz = 6 / globalScale;
             ctxEditor.beginPath();
@@ -714,7 +724,18 @@
                         ctxEditor.beginPath(); ctxEditor.arc(node.centroid[0], node.centroid[1], 8/globalScale, 0, 2*Math.PI);
                         ctxEditor.fillStyle = "#e74c3c"; ctxEditor.fill();
                     } else {
-                        drawFacilityMarker(node.centroid[0], node.centroid[1], color, isSelected);
+                        if (node.line) {
+                            ctxEditor.save();
+                            ctxEditor.beginPath();
+                            ctxEditor.moveTo(...node.line[0]);
+                            node.line.slice(1).forEach(p => ctxEditor.lineTo(...p));
+                            ctxEditor.strokeStyle = isSelected ? "#e74c3c" : color;
+                            ctxEditor.lineWidth = 3 / globalScale;
+                            ctxEditor.stroke();
+                            ctxEditor.restore();
+                        } else {
+                            drawFacilityMarker(node.centroid[0], node.centroid[1], color, isSelected);
+                        }
                     }
                     ctxEditor.fillStyle = "#2c3e50"; ctxEditor.font = `bold ${8/globalScale}px sans-serif`;
                     ctxEditor.fillText(node.type, node.centroid[0], node.centroid[1] - 10/globalScale);
@@ -870,10 +891,15 @@
                         }
                     }
 
-                    let centroid = [0,0]; let wktObj = node["geo:asWKT"];
+                    let centroid = [0,0], line = null; let wktObj = node["geo:asWKT"];
                     if(wktObj) {
                         let wktStr = typeof wktObj === 'object' ? wktObj["@value"] : wktObj;
-                        let poly = parseWKT(wktStr); if (poly && poly.length>0) centroid = poly[0];
+                        line = parseLinearSymbol(wktStr);
+                        if (line) {
+                            centroid = line[0].map((v,i) => (v+line[line.length-1][i])/2);
+                        } else {
+                            let poly = parseWKT(wktStr); if (poly && poly.length>0) centroid = poly[0];
+                        }
                     }
 
                     let contained_in = null;
@@ -883,7 +909,7 @@
                         nodeClass: "Facility",
                         type: semType,
                         label: label || "unknown",
-                        centroid: centroid,
+                        centroid: centroid, line: line,
                         contained_in: contained_in
                     };
                 }
@@ -1172,7 +1198,7 @@
                         "@id": id,
                         "@type": ["bot:Element", "beo:FunctionalElement"],
                         "rdfs:label": node.label,
-                        "geo:asWKT": `POINT (${ox} ${oy})`
+                        "geo:asWKT": node.line ? "LINESTRING (" + node.line.map(([x,y]) => [x/dxfScale,(svgViewBoxH-y)/dxfScale].join(" ")).join(", ") + ")" : `POINT (${ox} ${oy})`
                     });
                 }
             }
