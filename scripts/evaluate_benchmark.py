@@ -29,6 +29,7 @@ import glob
 import json
 import os
 import sys
+from pathlib import Path
 
 import numpy as np
 
@@ -36,11 +37,14 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')
 
 from src.experiment import bench_metrics as bm                      # noqa: E402
 from src.spatial.sagee.labels import LabelSpace, fold_label          # noqa: E402
+from src.experiment.holdout import load_holdout                      # noqa: E402
 
 #: 目录名前缀 -> 它属于哪个任务
 CONTOUR_PREFIX = 'contour_'
 TYPE_PREFIX = 'type_'
 E2E_PREFIX = 'e2e_'
+DIRECT_PREFIX = 'direct_'
+ABLATION_PREFIX = 'ablation_acd_off_'
 
 
 def discover(bench_dir: str) -> dict[str, list[dict]]:
@@ -53,11 +57,20 @@ def discover(bench_dir: str) -> dict[str, list[dict]]:
         ``type_<分类器>``           任务 2 的 run（轮廓固定 ``GT``）
         ``e2e_<轮廓算法>_<分类器>`` 端到端，任务 2 跑在任务 1 的轮廓上
     """
-    out: dict[str, list[dict]] = {'contour': [], 'type': [], 'e2e': []}
+    out: dict[str, list[dict]] = {'contour': [], 'type': [], 'e2e': [], 'direct': [], 'ablation': []}
     for d in sorted(glob.glob(os.path.join(bench_dir, '*'))):
         if not os.path.isdir(d):
             continue
         name = os.path.basename(d)
+        if name.startswith(ABLATION_PREFIX):
+            contour, _, clf = name[len(ABLATION_PREFIX):].partition('_')
+            out['ablation'].append({'name': name, 'dir': d, 'contour': contour,
+                                    'clf': clf, 'method': '%s|%s' % (contour, clf)})
+            continue
+        if name.startswith(DIRECT_PREFIX):
+            out['direct'].append({'name': name, 'dir': d,
+                                  'method': name[len(DIRECT_PREFIX):]})
+            continue
         if name.startswith(E2E_PREFIX):
             # 两种算法名里都不带下划线，所以 split 一次就能切开
             contour, _, clf = name[len(E2E_PREFIX):].partition('_')
@@ -107,7 +120,7 @@ def e2e_breakdown(res: dict) -> dict:
 def _keys_in(out_dir: str, gt_dir: str, exclude_prefixes: tuple[str, ...]) -> list[str]:
     """该产物目录 ∩ GT 目录 的图纸键（排除 sample 之类）。"""
     sys_keys = {bm.drawing_key(p) for p in glob.glob(os.path.join(out_dir, '*.jsonld'))
-                if not p.endswith('_raw.jsonld')}
+                if not p.endswith(('_raw.jsonld', '_pre_acd.jsonld'))}
     gt_keys = {bm.drawing_key(p) for p in glob.glob(os.path.join(gt_dir, '*.jsonld'))}
     keys = sorted(sys_keys & gt_keys)
     return [k for k in keys
@@ -140,7 +153,7 @@ def _sys_path(out_dir: str, key: str, cache: dict, raw: bool = False) -> str | N
     for p in glob.glob(os.path.join(out_dir, '*.jsonld')):
         if bm.drawing_key(p) != key:
             continue
-        if raw != p.endswith('_raw.jsonld'):
+        if p.endswith('_pre_acd.jsonld') or raw != p.endswith('_raw.jsonld'):
             continue
         cache[ck] = p
         return p
@@ -174,13 +187,14 @@ def _pool_contour(rows: list[dict]) -> dict:
     return agg
 
 
-def evaluate_contour(run: dict, gt_dir: str, keys: list[str], min_iou: float) -> dict:
+def evaluate_contour(run: dict, gt_dir: str, keys: list[str], min_iou: float,
+                     *, raw: bool = True) -> dict:
     gt_cache: dict = {}
     sys_cache: dict = {}
     per_drawing, rows = {}, []
     for key in keys:
         gp = _gt_path(gt_dir, key, gt_cache)
-        sp = _sys_path(run['dir'], key, sys_cache, raw=True)   # ⚠️ 任务 1 读富化前的图
+        sp = _sys_path(run['dir'], key, sys_cache, raw=raw)
         if not gp or not sp:
             continue
         _ids, gt_polys, _labels = bm.load_gt(gp)
@@ -242,6 +256,55 @@ def evaluate_type(run: dict, gt_dir: str, keys: list[str], label_space: LabelSpa
             'n_drawings': len(per_drawing)}
 
 
+def evaluate_topology(run: dict, gt_dir: str, keys: list[str], min_iou: float) -> dict:
+    """Pool adjacency-edge TP/FP/FN over drawings, then compute micro metrics."""
+    gt_cache: dict = {}
+    per_drawing: dict = {}
+    tp = fp = fn = unmatched = 0
+    for key in keys:
+        gp = _gt_path(gt_dir, key, gt_cache)
+        sp = _sys_path(run['dir'], key, {})
+        if not gp or not sp:
+            continue
+        row = bm.adjacency_metrics(sp, gp, min_iou)
+        per_drawing[key] = row
+        tp += row['tp']; fp += row['fp']; fn += row['fn']
+        unmatched += row['unmatched_edges']
+    precision = tp / (tp + fp) if tp + fp else 0.0
+    recall = tp / (tp + fn) if tp + fn else 0.0
+    aggregate = {
+        'tp': tp, 'fp': fp, 'fn': fn, 'unmatched_edges': unmatched,
+        'precision': precision, 'recall': recall,
+        'f1': 2 * precision * recall / (precision + recall) if precision + recall else 0.0,
+    }
+    return {'aggregate': aggregate, 'per_drawing': per_drawing,
+            'n_drawings': len(per_drawing)}
+
+
+def validate_sagee_provenance(run: dict, gt_dir: str, labels_path: str,
+                              exclude: tuple[str, ...], root: str, folds_dir=None) -> None:
+    """Do not score an old/partial SAGE-E run as out-of-fold."""
+    from scripts.run_benchmark import benchmark_keys
+
+    expected = benchmark_keys(gt_dir, exclude)
+    present = set(_keys_in(run['dir'], gt_dir, exclude))
+    if present != expected:
+        raise RuntimeError(f'{run["name"]}: SAGE-E needs {len(expected)}/{len(expected)} '
+                           f'drawings; found {len(present)}')
+    route = load_holdout(folds_dir or Path(root) / 'data' / 'holdout_gtc', expected, Path(labels_path))
+    for key in expected:
+        final_path = _sys_path(run['dir'], key, {})
+        provenance = Path(final_path).with_name(Path(final_path).stem + '_provenance.json')
+        if not provenance.is_file():
+            raise RuntimeError(f'{run["name"]}: missing fold provenance for {key}')
+        with provenance.open(encoding='utf-8') as stream:
+            record = json.load(stream)
+        if (record.get('drawing_key') != key or
+                record.get('fold') != route[key]['fold'] or
+                record.get('weights_sha256') != route[key]['weights_sha256']):
+            raise RuntimeError(f'{run["name"]}: fold provenance mismatch for {key}')
+
+
 def main() -> int:
     here = os.path.dirname(os.path.abspath(__file__))
     root = os.path.abspath(os.path.join(here, '..'))
@@ -249,6 +312,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description='评估基准矩阵')
     ap.add_argument('--bench-dir', default=os.path.join(root, 'output', 'bench'))
     ap.add_argument('--gt-dir', default=os.path.join(root, 'output', 'gt'))
+    ap.add_argument('--folds-dir', default=None, help='当前数据版本的折外模型目录')
     ap.add_argument('--label-space-from', default=os.path.join(
         root, 'data', 'cad2graph_sagee_gtc.labels.json'),
         help='任务 2 的标签空间。默认用**基于 GT 轮廓**导出的那份（CORE 16 类）：'
@@ -263,11 +327,16 @@ def main() -> int:
     args = ap.parse_args()
 
     found = discover(args.bench_dir)
-    contour_runs, type_runs, e2e_runs = found['contour'], found['type'], found['e2e']
-    if not contour_runs and not type_runs and not e2e_runs:
-        print('[!!] %s 下没有 contour_* / type_* / e2e_* 目录' % args.bench_dir)
+    contour_runs, type_runs, e2e_runs, direct_runs, ablation_runs = (
+        found['contour'], found['type'], found['e2e'], found['direct'], found['ablation'])
+    if not contour_runs and not type_runs and not e2e_runs and not direct_runs and not ablation_runs:
+        print('[!!] %s 下没有 contour_* / type_* / e2e_* / direct_* 目录' % args.bench_dir)
         return 1
     label_space = LabelSpace.load(args.label_space_from)
+    for run in type_runs + e2e_runs:
+        if run.get('method') == 'SAGEE' or run.get('clf') == 'SAGEE':
+            validate_sagee_provenance(run, args.gt_dir, args.label_space_from,
+                                      tuple(args.exclude), root, args.folds_dir)
 
     # 把 GT 文件路径写进产物，供网页端直接取用（否则前端只能猜文件名，很容易猜错）
     gt_paths: dict[str, str] = {}
@@ -325,7 +394,7 @@ def main() -> int:
               % (r['method'], a['n_gt'], a['accuracy'],
                  a['coverage'], a['macro_f1'], a['weighted_f1']))
 
-    # ---- 端到端：任务 2 跑在任务 1 的轮廓上（3 × 3 排列组合）----
+    # ---- 端到端：任务 2 跑在任务 1 的轮廓上（当前 4 × 4 排列组合）----
     e2e_out: dict = {}
     if e2e_runs:
         print('\n' + '=' * 92)
@@ -337,6 +406,7 @@ def main() -> int:
         for r in e2e_runs:
             keys = _keys_in(r['dir'], args.gt_dir, tuple(args.exclude))
             res = evaluate_type(r, args.gt_dir, keys, label_space, args.min_iou)
+            topology = evaluate_topology(r, args.gt_dir, keys, args.min_iou)
             bd = e2e_breakdown(res)
             a = res['aggregate']
             e2e_out[r['method']] = {
@@ -345,6 +415,7 @@ def main() -> int:
                 'per_drawing': res['per_drawing'],
                 'confusion_matrix': res['confusion_matrix'],
                 'n_drawings': res['n_drawings'],
+                'topology': topology,
             }
             if r['contour'] not in contour_order:
                 contour_order.append(r['contour'])
@@ -353,6 +424,39 @@ def main() -> int:
                      bd['accuracy_given_covered'], bd['accuracy'], a['macro_f1']))
         print('注：端到端准确率 = 轮廓覆盖 × 条件准确 ——  前者是任务 1 有没有把该 GT 空间找出来，')
         print('    后者是找到之后类型有没有判对。两者相乘才是真正端到端的数字。')
+
+    direct_out: dict = {}
+    if direct_runs:
+        print('\n' + '=' * 92)
+        print('直接端到端 · 原始图纸 -> JSON-LD（不使用本方法的轮廓/分类模块）')
+        print('-' * 92)
+        for r in direct_runs:
+            keys = _keys_in(r['dir'], args.gt_dir, tuple(args.exclude))
+            contour_res = evaluate_contour(r, args.gt_dir, keys, args.min_iou, raw=False)
+            type_res = evaluate_type(r, args.gt_dir, keys, label_space, args.min_iou)
+            topology_res = evaluate_topology(r, args.gt_dir, keys, args.min_iou)
+            direct_out[r['method']] = {
+                'contour': contour_res,
+                'type': type_res,
+                'breakdown': e2e_breakdown(type_res),
+                'topology': topology_res,
+            }
+            print('%-18s contour_cov %.3f  accuracy %.3f  macro-F1 %.3f'
+                  % (r['method'], contour_res['aggregate']['coverage'],
+                     type_res['aggregate']['accuracy'], type_res['aggregate']['macro_f1']))
+
+    ablation_out: dict = {}
+    for r in ablation_runs:
+        keys = _keys_in(r['dir'], args.gt_dir, tuple(args.exclude))
+        type_res = evaluate_type(r, args.gt_dir, keys, label_space, args.min_iou)
+        ablation_out[r['method']] = {
+            'aggregate': type_res['aggregate'],
+            'breakdown': e2e_breakdown(type_res),
+            'per_drawing': type_res['per_drawing'],
+            'confusion_matrix': type_res['confusion_matrix'],
+            'n_drawings': type_res['n_drawings'],
+            'topology': evaluate_topology(r, args.gt_dir, keys, args.min_iou),
+        }
 
     payload = {
         'generated_at': datetime.datetime.now().isoformat(timespec='seconds'),
@@ -378,7 +482,42 @@ def main() -> int:
                 'per_drawing': v['per_drawing'],
                 'confusion_matrix': v['confusion_matrix'],
                 'n_drawings': v['n_drawings']}
+                | {'topology': {'aggregate': v['topology']['aggregate'],
+                                'per_drawing': v['topology']['per_drawing'],
+                                'n_drawings': v['topology']['n_drawings']}}
             for m, v in e2e_out.items()},
+        'direct_task': {
+            m: {
+                'contour': {'aggregate': v['contour']['aggregate'],
+                            'per_drawing': v['contour']['per_drawing'],
+                            'n_drawings': v['contour']['n_drawings']},
+                'type': {'aggregate': v['type']['aggregate'],
+                         'per_drawing': v['type']['per_drawing'],
+                         'confusion_matrix': v['type']['confusion_matrix'],
+                         'n_drawings': v['type']['n_drawings']},
+                'breakdown': v['breakdown'],
+                'topology': {'aggregate': v['topology']['aggregate'],
+                             'per_drawing': v['topology']['per_drawing'],
+                             'n_drawings': v['topology']['n_drawings']},
+            }
+            for m, v in direct_out.items()},
+        'acd_ablation': ablation_out,
+    }
+
+    # A ground-truth graph compared with itself must score exactly 1 whenever
+    # at least one adjacency exists; this catches edge-parsing regressions.
+    self_rows = [bm.adjacency_metrics(path, path, args.min_iou)
+                 for path in (os.path.join(root, rel) for rel in gt_paths.values())]
+    self_tp = sum(row['tp'] for row in self_rows)
+    self_fp = sum(row['fp'] for row in self_rows)
+    self_fn = sum(row['fn'] for row in self_rows)
+    if self_fp or self_fn:
+        raise RuntimeError('GT-vs-GT topology self-check failed')
+    payload['gt_topology_self_check'] = {
+        'tp': self_tp, 'fp': self_fp, 'fn': self_fn,
+        'precision': 1.0 if self_tp else None,
+        'recall': 1.0 if self_tp else None,
+        'f1': 1.0 if self_tp else None,
     }
 
     if len(type_out) >= 2:

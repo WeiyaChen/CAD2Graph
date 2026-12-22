@@ -37,7 +37,6 @@ import argparse
 import glob
 import json
 import os
-import re
 import sys
 
 import numpy as np
@@ -47,19 +46,11 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')
 
 from src.spatial.sagee.graph import _as_polygon, from_jsonld        # noqa: E402
 from src.spatial.sagee.labels import LabelSpace                  # noqa: E402
-
-#: 系统输出 / GT 文件名里的 "族 + 序号"，用于配对
-_PATTERN = re.compile(r'^(?P<family>[0-9]+suite|sample)(?:_annotated)?\s*\((?P<idx>\d+)\)')
-
+from src.experiment.bench_metrics import drawing_key            # noqa: E402
 
 def _key(path: str) -> str:
     """把 ``2suite (1)_raw.jsonld`` 与 ``2suite_annotated (1)_gt.jsonld`` 归一到同一个键。"""
-    base = os.path.basename(path)
-    m = _PATTERN.match(base)
-    if m:
-        return '%s#%s' % (m.group('family'), m.group('idx'))
-    # 兜底：去掉已知后缀
-    return re.sub(r'(_raw|_gt)?\.jsonld$', '', base)
+    return drawing_key(path)
 
 
 def _load(path: str) -> dict:
