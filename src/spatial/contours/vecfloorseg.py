@@ -42,6 +42,8 @@ vf_root       ``VECFLOORSEG_ROOT``       ``<仓库>/third_party/VecFloorSeg``
 from __future__ import annotations
 
 import os
+import json
+import hashlib
 import shutil
 import tempfile
 from typing import Any, Mapping, Sequence
@@ -52,11 +54,7 @@ from ..registry import CONTOUR_EXTRACTORS
 
 __all__ = ['VecFloorSegContourExtractor']
 
-# 与 CDT 一致的构造参数名（见 contracts/registry 的合并机制）。
-# ⚠️ 这 8 个参数**必须存在**（`DEFAULT_CONTOUR_PARAMS` 恒被合进来），但本算法的
-# 后处理默认**不会用它们**：形状过滤是给 CDT/RGP 的启发式（判断"墙腔/墙缝伪多边形"），
-# 拿它去删 VecFloorSeg 的输出等于替模型改结论，会丢掉模型认对的小房间与窄走廊。
-# 要让它们生效，显式设 `apply_shape_filter: true`。
+# 与 CDT 一致的构造参数名（见 contracts/registry 的合并机制）
 _SHARED_PARAMS: dict[str, float] = {
     'min_area_mm2': 2000000.0,
     'erode_mm': 250.0,
@@ -131,10 +129,11 @@ class VecFloorSegContourExtractor(ISpatialContourExtractor):
         canvas_px: int = 512,
         margin_ratio: float = 0.08,
         wall_thickness_mm: float = 0.0,
+        adapter_mode: str = 'candidate',
         max_extend_ratio: float = 3.0,
         simplify_tol_mm: float = 0.0,
         keep_labels: Sequence[int] | None = None,
-        apply_shape_filter: bool = False,
+        apply_shape_filter: bool | None = None,
         work_root: str | None = None,
         keep_workdir: bool = False,
         timeout_s: int = 1800,
@@ -153,20 +152,20 @@ class VecFloorSegContourExtractor(ISpatialContourExtractor):
         self.canvas_px = int(canvas_px)
         self.margin_ratio = float(margin_ratio)
         self.wall_thickness_mm = float(wall_thickness_mm)
-        #: 延长不得超过自身边长的这么多倍（作者的 ``EXTEND_UPPER_BOUND``）。延长线在
-        #: ``graphCrune`` 里是区域生长的屏障，直接决定候选房间面的粒度；39 张实测
-        #: 3.0 的覆盖率/一对一率都优于早期按墨迹眼选的 1.5。``0`` = 不做延长。
+        self.adapter_mode = os.environ.get('VECFLOORSEG_ADAPTER_MODE', adapter_mode).strip().lower()
+        if self.adapter_mode not in {'current', 'candidate'}:
+            raise ValueError('adapter_mode must be current or candidate')
         self.max_extend_ratio = float(max_extend_ratio)
         self.simplify_tol_mm = float(simplify_tol_mm)
         self.keep_labels = list(keep_labels) if keep_labels else None
-        #: 是否套用 CDT/RGP 那套形状门槛（面积/净宽/紧凑度）。**默认关**。
-        #: 后处理的职责是"把模型认出来的东西如实画出来"，而过滤器是
-        #: "把不好看的丢掉"——后者会静默吃掉模型认对的小房间、窄走廊。
-        self.apply_shape_filter = bool(apply_shape_filter)
+        self.apply_shape_filter = (
+            self.adapter_mode == 'current' if apply_shape_filter is None
+            else bool(apply_shape_filter)
+        )
         self.work_root = work_root
         self.keep_workdir = bool(keep_workdir)
         self.timeout_s = int(timeout_s)
-        self.device = device
+        self.device = os.environ.get('VECFLOORSEG_DEVICE', device)
 
         self._viz: tuple[Any, Any, Any, Any] = ([], [], None, [])
         self._last_error: str = ''
@@ -188,18 +187,20 @@ class VecFloorSegContourExtractor(ISpatialContourExtractor):
             return []
 
         try:
-            return self._extract_impl(list(walls), list(doors), list(windows))
+            return self._extract_impl(list(walls), list(doors), list(windows), context or {})
         except Exception as exc:                       # 不让整条流水线挂掉
             self._last_error = '%s: %s' % (type(exc).__name__, exc)
             print('[VecFloorSeg] extraction failed -> %s' % self._last_error)
             self._viz = (list(walls), [], None, [])
+            if os.environ.get('CAD2GRAPH_BENCH_STRICT') == '1':
+                raise
             return []
 
     def get_visualization_data(self) -> Any:
         return self._viz
 
     # -------------------------------------------------------------- internals
-    def _extract_impl(self, walls, doors, windows) -> list[SpatialContour]:
+    def _extract_impl(self, walls, doors, windows, context) -> list[SpatialContour]:
         from .filters import SpaceShapeFilter          # 与本模块同包（contours/）
         from ..vecfloorseg import geometry as vfs_geometry
         from ..vecfloorseg import postprocess as vfs_post
@@ -216,7 +217,12 @@ class VecFloorSegContourExtractor(ISpatialContourExtractor):
                 'spatial.contour.algorithm_params.VecFloorSeg.checkpoint or the '
                 'VECFLOORSEG_CKPT environment variable.' % self.checkpoint)
 
-        work = tempfile.mkdtemp(prefix='vfs_', dir=self.work_root)
+        archive_root = os.environ.get('CAD2GRAPH_BENCH_VEC_ARTIFACT_DIR')
+        if archive_root:
+            os.makedirs(archive_root, exist_ok=True)
+        work = tempfile.mkdtemp(
+            prefix='vfs_%s_' % context.get('base_name', 'drawing'),
+            dir=archive_root or self.work_root)
         dataset_dir = os.path.join(work, 'dataset')
         out_dir = os.path.join(work, 'results')
         sample_id = 'cad2graph'
@@ -227,6 +233,7 @@ class VecFloorSegContourExtractor(ISpatialContourExtractor):
                 dataset_dir=dataset_dir, work_dir=work, split='val',
                 canvas_px=self.canvas_px, margin_ratio=self.margin_ratio,
                 wall_thickness_mm=self.wall_thickness_mm,
+                adapter_mode=self.adapter_mode,
                 max_extend_ratio=self.max_extend_ratio,
             )
             result = vfs_runner.run_adapter(
@@ -234,15 +241,43 @@ class VecFloorSegContourExtractor(ISpatialContourExtractor):
                 out_dir=out_dir, vf_root=self.vf_root or None,
                 timeout_s=self.timeout_s, device=self.device,
             )
+            if archive_root:
+                digest = hashlib.sha256()
+                with open(self.checkpoint, 'rb') as checkpoint_stream:
+                    for block in iter(lambda: checkpoint_stream.read(1024 * 1024), b''):
+                        digest.update(block)
+                with open(os.path.join(work, 'inference_manifest.json'), 'w', encoding='utf-8') as stream:
+                    json.dump({
+                        'drawing': context.get('base_name'),
+                        'checkpoint_sha256': digest.hexdigest(),
+                        'device': self.device,
+                        'adapter_mode': self.adapter_mode,
+                        'max_extend_ratio': self.max_extend_ratio,
+                        'apply_shape_filter': self.apply_shape_filter,
+                        'adapter_source_sha256': self._adapter_source_sha256(),
+                        'result_pkl': os.path.relpath(os.path.join(result.run_dir, 'val_result.pkl'), work),
+                        'triangles_npz': os.path.relpath(result.triangles_npz, work),
+                        'transform': result.transform,
+                    }, stream, ensure_ascii=False, indent=2)
+                with open(os.path.join(work, 'inference.log'), 'w', encoding='utf-8') as stream:
+                    stream.write('\n'.join(result.log) + '\n')
+                # The checkpoint staged for GraphGym is a disposable copy of the
+                # separately hashed source; do not archive 39 copies of ~332 MB.
+                staged = os.path.join(result.run_dir, 'ckpt', 'best1.ckpt')
+                if os.path.isfile(staged) and os.path.commonpath(
+                        (os.path.realpath(staged), os.path.realpath(work))) == os.path.realpath(work):
+                    os.remove(staged)
 
             result_pkl = vfs_post.find_result_pkl(result.run_dir, prefer='val')
             pred, _fname = vfs_post.load_predictions(result_pkl)
             table = vfs_post.TriangleTable(result.triangles_npz)
+            labels = self.keep_labels
+            if labels is None:
+                labels = list(vfs_post.CANDIDATE_ROOM_LABELS if self.adapter_mode == 'candidate'
+                              else vfs_post.CURRENT_ROOM_LABELS)
             contours, tri_px = vfs_post.regions_to_contours(
                 table, pred, result.transform,
-                keep_labels=self.keep_labels,
-                # 默认 min_area=0 / shape_filter=None / 不简化：模型说哪些区域是空间，
-                # 就原样输出哪些多边形。只有显式 apply_shape_filter 才走 CDT/RGP 的门槛。
+                keep_labels=labels,
                 min_area_mm2=(self.min_area_mm2 if self.apply_shape_filter else 0.0),
                 simplify_tol_mm=self.simplify_tol_mm,
                 # from_params 会忽略它不认识的共享参数键（virtual_blocker_*）
@@ -255,11 +290,12 @@ class VecFloorSegContourExtractor(ISpatialContourExtractor):
             centroids_px = tri_px.mean(axis=1)
             to_mm = vfs_post._make_to_mm(result.transform)
             points_mm = [to_mm(float(x), float(y)) for x, y in centroids_px]
-            self._viz = (list(walls), _extension_lines(table, to_mm), None, points_mm)
+            extensions = _extension_lines(table, to_mm) if self.adapter_mode == 'candidate' else []
+            self._viz = (list(walls), extensions, None, points_mm)
             counts: dict[int, int] = {}
             for lb in pred:
                 counts[int(lb)] = counts.get(int(lb), 0) + 1
-            room = vfs_post.DEFAULT_ROOM_LABELS
+            room = set(labels)
             n_room = sum(c for lb, c in counts.items() if lb in room)
             print('[VecFloorSeg] %d regions -> %d contours' % (len(pred), len(contours)))
             print('[VecFloorSeg] 预测分布: %s'
@@ -269,7 +305,23 @@ class VecFloorSegContourExtractor(ISpatialContourExtractor):
                      100.0 * n_room / max(1, len(pred))))
             return contours
         finally:
-            if not self.keep_workdir:
+            if not self.keep_workdir and not archive_root:
                 shutil.rmtree(work, ignore_errors=True)
             else:
                 print('[VecFloorSeg] work dir kept at %s' % work)
+
+    @staticmethod
+    def _adapter_source_sha256() -> str:
+        digest = hashlib.sha256()
+        base = os.path.dirname(os.path.dirname(__file__))
+        paths = [
+            __file__,
+            os.path.join(base, 'vecfloorseg', 'geometry.py'),
+            os.path.join(base, 'vecfloorseg', 'build_dataset.py'),
+            os.path.join(base, 'vecfloorseg', 'postprocess.py'),
+        ]
+        for path in paths:
+            with open(path, 'rb') as stream:
+                digest.update(os.path.basename(path).encode('utf-8'))
+                digest.update(stream.read())
+        return digest.hexdigest()

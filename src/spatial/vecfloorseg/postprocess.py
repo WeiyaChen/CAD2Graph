@@ -59,6 +59,9 @@ import numpy as np
 DEFAULT_INSTANCE_LABELS = frozenset({1, 3, 4, 5, 6, 7, 9, 10, 11})
 #: 旧名字（``contours/vecfloorseg.py`` 还在引用）；语义已按上面的口径修正。
 DEFAULT_ROOM_LABELS = DEFAULT_INSTANCE_LABELS
+CANDIDATE_ROOM_LABELS = DEFAULT_INSTANCE_LABELS
+# The explicit historical control excluded Outdoor.
+CURRENT_ROOM_LABELS = DEFAULT_INSTANCE_LABELS - {1}
 #: 不构成空间的类别：背景 / 墙 / 栏杆。
 EXCLUDED_LABELS = frozenset({0, 2, 8})
 

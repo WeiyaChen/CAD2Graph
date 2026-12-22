@@ -54,6 +54,13 @@ NEW = '''    _out = coalesce(edge_index, edge_attr, num_nodes, reduce)
     return _out
 '''
 
+LIFT_OLD = 'self.__lift__('  # removed from MessagePassing in newer PyG
+LIFT_NEW = 'self._lift('
+PROPAGATE_CLASSES = (
+    'GATv2_EdgeAttn', 'GATv3_MLP', 'GATv3_PanAttn_0',
+    'GATv3_PanAttn_1', 'GATv3_PanAttn_2',
+)
+
 
 def site_packages(python_exe):
     out = subprocess.run([python_exe, '-c',
@@ -105,6 +112,39 @@ def main():
         print('!! textual verification failed: the shim lines are not in the file')
         return 5
     print('textual check : OK (shim present in graph_transform.py)')
+
+    layer_target = os.path.join(sp, 'torch_geometric', 'graphgym', 'contrib',
+                                'layer', 'CUBI_2_layer.py')
+    if not os.path.isfile(layer_target):
+        print('!! custom layer not found: %s' % layer_target)
+        return 5
+    layer_src = open(layer_target, 'r', encoding='utf-8').read()
+    if LIFT_OLD in layer_src:
+        count = layer_src.count(LIFT_OLD)
+        layer_src = layer_src.replace(LIFT_OLD, LIFT_NEW)
+        print('patched %d calls to MessagePassing._lift' % count)
+    elif LIFT_NEW in layer_src:
+        print('MessagePassing._lift calls already patched')
+    else:
+        print('!! expected lift calls not found: %s' % layer_target)
+        return 5
+
+    # PyG 2.6 generates a narrow propagate() signature on GATv2_MLP.
+    # Subclasses that override message() must start with the generic method;
+    # otherwise they inherit the parent's generated signature (x, alpha)
+    # and reject their own edge_attr/x_v arguments.
+    for class_name in PROPAGATE_CLASSES:
+        anchor = 'class %s(' % class_name
+        start = layer_src.find(anchor)
+        if start < 0:
+            print('!! custom layer class not found: %s' % class_name)
+            return 5
+        line_end = layer_src.find('\n', start)
+        marker = '    propagate = MessagePassing.propagate\n'
+        if not layer_src.startswith(marker, line_end + 1):
+            layer_src = layer_src[:line_end + 1] + marker + layer_src[line_end + 1:]
+            print('reset propagate for %s' % class_name)
+    open(layer_target, 'w', encoding='utf-8').write(layer_src)
 
     # (b) runtime check: only meaningful once torch_geometric's own deps exist.
     code = (

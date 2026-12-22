@@ -153,12 +153,21 @@ def bbox_of(points: Iterable[Any]) -> tuple[float, float, float, float]:
     return (min(xs), min(ys), max(xs), max(ys))
 
 
+def _open_ring(points: Sequence[Sequence[float]]) -> list[tuple[float, float]]:
+    """Return a ring without shapely's repeated closing coordinate."""
+    ring = [(float(p[0]), float(p[1])) for p in points]
+    if len(ring) > 1 and ring[0] == ring[-1]:
+        ring.pop()
+    return ring
+
+
 def build_spec(sample_id: str, walls: Sequence[Any], doors: Sequence[Any],
                windows: Sequence[Any], dataset_dir: str, work_dir: str,
                split: str = 'val', canvas_px: int = CANVAS_PX,
                margin_ratio: float = 0.08, wall_thickness_mm: float = 0.0,
                max_extend_ratio: float = 3.0,
-               transform: CanvasTransform | None = None) -> dict[str, Any]:
+               transform: CanvasTransform | None = None, *,
+               adapter_mode: str = 'candidate') -> dict[str, Any]:
     """Assemble the JSON spec for ``vecfloorseg/build_dataset.py``.
 
     Coordinates are emitted in **pixels** (image space), because the author's
@@ -180,8 +189,23 @@ def build_spec(sample_id: str, walls: Sequence[Any], doors: Sequence[Any],
             x2, y2 = quad[2 * ((i + 1) % 4)], quad[2 * ((i + 1) % 4) + 1]
             walls_px.append((x1, y1, x2, y2))
 
+    mode = str(adapter_mode).strip().lower()
+    if mode not in {'current', 'candidate'}:
+        raise ValueError('adapter_mode must be current or candidate, got %r' % adapter_mode)
+
     doors_px = transform.point_sets_mm_to_px(doors)
     windows_px = transform.point_sets_mm_to_px(windows)
+    if mode == 'candidate':
+        doors_px = [_open_ring(ring) for ring in doors_px]
+        windows_px = [_open_ring(ring) for ring in windows_px]
+
+    # The released preprocessing places Window in primitiveDoors and Door in
+    # primitiveWindows.  Keep the historical local mapping in current mode and
+    # expose the trained-model mapping only in candidate mode.
+    if mode == 'candidate':
+        slot_doors_px, slot_windows_px = windows_px, doors_px
+    else:
+        slot_doors_px, slot_windows_px = doors_px, windows_px
 
     return {
         'sample_id': str(sample_id),
@@ -190,12 +214,11 @@ def build_spec(sample_id: str, walls: Sequence[Any], doors: Sequence[Any],
         'walls_px': [list(map(float, w)) for w in walls_px],
         'doors_px': [[list(map(float, p)) for p in ring] for ring in doors_px],
         'windows_px': [[list(map(float, p)) for p in ring] for ring in windows_px],
+        'slot_doors_px': [[list(map(float, p)) for p in ring] for ring in slot_doors_px],
+        'slot_windows_px': [[list(map(float, p)) for p in ring] for ring in slot_windows_px],
+        'adapter_mode': mode,
+        'max_extend_ratio': float(max_extend_ratio),
         'dataset_dir': dataset_dir,
         'work_dir': work_dir,
-        #: 见 ``build_dataset.MAX_EXTEND_RATIO``：延长不得超过自身边长的这么多倍。
-        #: 取作者的 ``EXTEND_UPPER_BOUND`` 原值 3 —— 延长线在 ``graphCrune`` 里是区域
-        #: 生长的屏障，直接决定候选房间面的粒度；39 张实测 3.0 的覆盖率/一对一率都优于
-        #: 早期的 1.5（那个值是按墨迹占比眼选的，后来证明是错的）。
-        'max_extend_ratio': float(max_extend_ratio),
         'transform': transform.to_dict(),
     }
