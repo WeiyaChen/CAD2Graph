@@ -41,12 +41,14 @@ class SemanticEnricher:
         classifier: 已创建的空间类型识别算法实例；``None`` 时按配置创建。
     """
 
-    def __init__(self, bot_graph_dict, room_texts, llm_client=None, llm_model=None, classifier=None):
+    def __init__(self, bot_graph_dict, room_texts, llm_client=None, llm_model=None,
+                 classifier=None, source_path=None):
         self.graph = bot_graph_dict
         self.room_texts = room_texts or []
         self.llm_client = llm_client
         self.llm_model = llm_model or settings.llm_model
         self._classifier = classifier
+        self.source_path = source_path
 
         # 建立全局字典缓存，加速查询
         self.node_cache = {}
@@ -213,6 +215,7 @@ class SemanticEnricher:
             contours=contours,
             texts=self._build_texts(),
             components=self._build_components(),
+            context={"graph": self.graph, "source_path": self.source_path},
         )
         self._apply_predictions(predictions)
 

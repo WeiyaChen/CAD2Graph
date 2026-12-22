@@ -9,11 +9,13 @@ from .filters import SpaceShapeFilter
 from .gt import GTContourExtractor
 from .rgp import RGPContourExtractor
 from .vecfloorseg import VecFloorSegContourExtractor
+from .vlm import VLMContourExtractor
 
 __all__ = [
     "CDTContourExtractor",
     "GTContourExtractor",
     "RGPContourExtractor",
     "VecFloorSegContourExtractor",
+    "VLMContourExtractor",
     "SpaceShapeFilter",
 ]

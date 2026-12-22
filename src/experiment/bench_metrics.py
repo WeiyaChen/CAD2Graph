@@ -36,9 +36,9 @@ from src.spatial.sagee.graph import _as_polygon
 
 __all__ = [
     'ABSTAIN', 'OUTSIDE',
-    'drawing_key', 'load_gt', 'load_system_spaces',
+    'drawing_key', 'load_gt', 'load_system_spaces', 'load_space_graph',
     'match_to_gt', 'vote', 'col_of',
-    'contour_metrics', 'type_confusion', 'metrics_from_cm',
+    'contour_metrics', 'type_confusion', 'metrics_from_cm', 'adjacency_metrics',
 ]
 
 #: 预测为空（置信度不足被丢弃 / 未判定）
@@ -67,7 +67,8 @@ def drawing_key(path: str) -> str:
     m = _KEY_RE.match(base)
     if m:
         return '%s#%s' % (m.group('family'), m.group('idx'))
-    return re.sub(r'(_raw|_gt)?\.jsonld$', '', base)
+    stem = re.sub(r'(_raw|_gt)?\.(jsonld|svg|dxf)$', '', base, flags=re.IGNORECASE)
+    return re.sub(r'_annotated$', '', stem, flags=re.IGNORECASE)
 
 
 def _node_types(node: Mapping) -> list[str]:
@@ -128,6 +129,87 @@ def load_system_spaces(path: str) -> list[tuple[Any, list[str]]]:
             continue
         out.append((poly, [t.split(':', 1)[1] for t in types if t.startswith('bldg:')]))
     return out
+
+
+def load_space_graph(path: str, *, require_label: bool = False) -> tuple[
+    list[str], list[Polygon], set[tuple[int, int]]
+]:
+    """Read valid space polygons and their undirected ``bot:adjacentZone`` edges."""
+    rows: list[tuple[str, Polygon, list[str]]] = []
+    for node in _iter_graph(path):
+        types = _node_types(node)
+        if 'bot:Space' not in types:
+            continue
+        if require_label and not any(t.startswith('bldg:') for t in types):
+            continue
+        poly = _as_polygon(_wkt_of(node))
+        node_id = str(node.get('@id') or '')
+        if poly is None or not node_id:
+            continue
+        refs = node.get('bot:adjacentZone') or []
+        if not isinstance(refs, list):
+            refs = [refs]
+        neighbors = [str(ref.get('@id') if isinstance(ref, dict) else ref)
+                     for ref in refs if ref]
+        rows.append((node_id, poly, neighbors))
+    index = {node_id: i for i, (node_id, _poly, _neighbors) in enumerate(rows)}
+    edges: set[tuple[int, int]] = set()
+    for node_id, _poly, neighbors in rows:
+        a = index[node_id]
+        for neighbor in neighbors:
+            b = index.get(neighbor)
+            if b is not None and a != b:
+                edges.add(tuple(sorted((a, b))))
+    return [row[0] for row in rows], [row[1] for row in rows], edges
+
+
+def adjacency_metrics(sys_path: str, gt_path: str, min_iou: float = 0.3) -> dict[str, Any]:
+    """Evaluate system adjacency after geometrically aligning system spaces to GT spaces.
+
+    Edges touching an unmatched system space count as false positives. Edges between two
+    system fragments that map to the same GT space are ignored as internal fragmentation.
+    """
+    sys_ids, sys_polys, sys_edges = load_space_graph(sys_path)
+    gt_ids, gt_polys, gt_edges = load_space_graph(gt_path, require_label=True)
+    mapping = match_to_gt(sys_polys, gt_polys, min_iou)
+    # Identical/near-identical polygons can occur twice in annotated GT. The
+    # generic IoU argmax collapses both onto the first occurrence, even when
+    # their stable node IDs identify distinct spaces. Preserve an exact-ID
+    # match only when the geometry is effectively identical.
+    gt_index = {node_id: j for j, node_id in enumerate(gt_ids)}
+    for i, node_id in enumerate(sys_ids):
+        j = gt_index.get(node_id)
+        if j is None:
+            continue
+        try:
+            overlap = sys_polys[i].intersection(gt_polys[j]).area
+            union = sys_polys[i].area + gt_polys[j].area - overlap
+            if union > 0 and overlap / union >= 0.999999:
+                mapping[i] = j
+        except Exception:
+            pass
+    predicted: set[tuple[int, int]] = set()
+    unmatched_edges = 0
+    for a, b in sys_edges:
+        ga, gb = mapping[a], mapping[b]
+        if ga < 0 or gb < 0:
+            unmatched_edges += 1
+        elif ga != gb:
+            predicted.add(tuple(sorted((ga, gb))))
+    tp = len(predicted & gt_edges)
+    fp = len(predicted - gt_edges) + unmatched_edges
+    fn = len(gt_edges - predicted)
+    precision = tp / (tp + fp) if tp + fp else 0.0
+    recall = tp / (tp + fn) if tp + fn else 0.0
+    return {
+        'tp': tp, 'fp': fp, 'fn': fn,
+        'n_pred_edges': len(predicted) + unmatched_edges,
+        'n_gt_edges': len(gt_edges),
+        'unmatched_edges': unmatched_edges,
+        'precision': precision,
+        'recall': recall,
+        'f1': (2 * precision * recall / (precision + recall)) if precision + recall else 0.0,
+    }
 
 
 # --------------------------------------------------------------------------- #

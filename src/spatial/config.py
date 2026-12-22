@@ -118,11 +118,9 @@ class SpatialPipelineConfig:
         )
         classifier_params = dict(DEFAULT_CLASSIFIER_PARAMS)
         classifier_params.update(_as_mapping(settings_obj.spatial_classifier_params))
-        classifier_params.update(
-            _algorithm_overrides(
-                classifier_algorithm_params, classifier_algorithm, SPACE_TYPE_CLASSIFIERS
-            )
-        )
+        # Algorithm-specific overrides are applied only by classifier_params_for(), for
+        # the algorithm actually created. Baking the *default* algorithm's group in here
+        # leaked e.g. LLMMultiStage.topology_context_mode into TextMatching/VLMClassifier.
 
         return cls(
             contour_algorithm=contour_algorithm,

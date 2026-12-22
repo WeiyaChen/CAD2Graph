@@ -80,9 +80,15 @@ class SageeClassifier(ISpaceTypeClassifier):
         # 三个分类器共用的），便于在不改配置文件的情况下扫阈值。
         env_conf = os.environ.get('SAGEE_MIN_CONFIDENCE')
         self.min_confidence = float(env_conf) if env_conf not in (None, '') else float(min_confidence or 0.0)
-        self.weights = weights or os.environ.get('SAGEE_WEIGHTS', '')
-        self.norm = norm or os.environ.get('SAGEE_NORM', '') or None
-        self.labels = labels or os.environ.get('SAGEE_LABELS', '') or None
+        benchmark_strict = os.environ.get('CAD2GRAPH_BENCH_STRICT') == '1'
+        fold_weight = os.environ.get('SAGEE_WEIGHTS', '')
+        if benchmark_strict and (not fold_weight or os.path.basename(fold_weight) == 'sagee_gtc.npz'):
+            raise RuntimeError('benchmark SAGE-E requires explicit fold weights, not deployment weights')
+        self.weights = fold_weight if benchmark_strict else weights or fold_weight
+        self.norm = (os.environ.get('SAGEE_NORM', '') or None) if benchmark_strict else (
+            norm or os.environ.get('SAGEE_NORM', '') or None)
+        self.labels = os.environ.get('SAGEE_LABELS', '') if benchmark_strict else (
+            labels or os.environ.get('SAGEE_LABELS', '') or None)
         self.report_confidence = bool(report_confidence)
 
         self._model: SageeNumpy | None = None
@@ -153,6 +159,8 @@ class SageeClassifier(ISpaceTypeClassifier):
         except Exception as exc:                                   # noqa: BLE001
             self._last_error = '%s: %s' % (type(exc).__name__, exc)
             print('[SAGEE] %s' % self._last_error)
+            if os.environ.get('CAD2GRAPH_BENCH_STRICT') == '1':
+                raise
             return []
 
         graph = build_from_domain(list(contours), list(components), adjacency,

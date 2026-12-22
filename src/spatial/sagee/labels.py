@@ -51,6 +51,11 @@ LONG_TAIL_FOLDING: dict[str, str] = {
     'VentilationRoom': 'ElectricalRoom',  # 通风井 → 设备间（同类管井）
 }
 
+from src.config.config import settings as _dataset_settings
+LONG_TAIL_FOLDING.update(
+    _dataset_settings._get_section('dataset').get('label_folding_overrides', {})
+)
+
 #: 走廊系列。GT 里靠拓扑区分主/次/公共走廊，但**轮廓提取根本区不出这三类**
 #: （实测：GT 160/140/68，RGP 导出的训练集里只有 7/62/96）—— 三类在训练标签里
 #: 就是噪声，留在标签空间里只会拖垮 macro-F1。``CORE`` 空间把它们合并。
