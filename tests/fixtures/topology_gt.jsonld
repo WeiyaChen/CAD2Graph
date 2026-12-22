@@ -1,0 +1,10 @@
+{
+  "@graph": [
+    {"@id": "gt:A", "@type": ["bot:Space", "bldg:Bedroom"],
+     "geo:asWKT": {"@value": "POLYGON ((0 0, 1 0, 1 1, 0 1, 0 0))"},
+     "bot:adjacentZone": [{"@id": "gt:B"}]},
+    {"@id": "gt:B", "@type": ["bot:Space", "bldg:Kitchen"],
+     "geo:asWKT": {"@value": "POLYGON ((1 0, 2 0, 2 1, 1 1, 1 0))"},
+     "bot:adjacentZone": [{"@id": "gt:A"}]}
+  ]
+}
