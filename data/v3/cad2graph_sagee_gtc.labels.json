@@ -1,0 +1,28 @@
+{
+  "space": "CORE",
+  "classes": [
+    "Balcony",
+    "Bathroom",
+    "Bedroom",
+    "Cloakroom",
+    "Corridor",
+    "DiningRoom",
+    "ElevatorShaft",
+    "EquipmentRoom",
+    "Garden",
+    "Kitchen",
+    "LivingRoom",
+    "Stairwell",
+    "StorageRoom",
+    "StudyRoom"
+  ],
+  "folding": {
+    "SunRoom": "Balcony",
+    "VentilationRoom": "EquipmentRoom",
+    "WaterRoom": "EquipmentRoom",
+    "ElectricalRoom": "EquipmentRoom",
+    "PublicCorridor": "Corridor",
+    "MainCorridor": "Corridor",
+    "SecondaryCorridor": "Corridor"
+  }
+}

@@ -235,3 +235,27 @@ cython_debug/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+
+# Large local model files; keep model documentation tracked.
+models/**/*.ckpt
+models/**/*.pth
+models/**/*.pt
+models/**/*.tar
+models/**/*.tar.gz
+
+# Local datasets, prediction caches and optional model installations
+/input_data/v2/
+/input_data/v3/
+/data/v2/*
+/data/v3/*
+!/data/v2/cad2graph_sagee_gtc.labels.json
+!/data/v3/cad2graph_sagee_gtc.labels.json
+/.experiment_deps/
+/third_party/SymPointV2/
+/tools/dataset/
+/figure/
+/code_bundle.txt
+/CODE_DIGEST.md
+/tests/tmp*/
+*.pth
+*.safetensors

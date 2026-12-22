@@ -1,0 +1,15 @@
+# Python 3.8; PyTorch 1.10.0+cu113 and torchvision 0.11.1+cu113 installed separately.
+# mmcv 0.2.14 installed with --no-deps to use headless OpenCV on WSL.
+numpy==1.23.5
+scipy==1.10.1
+scikit-learn==1.3.2
+matplotlib==3.7.5
+svgpathtools==1.6.1
+munch==2.5.0
+tensorboardX==2.5.1
+tensorboard==2.12.0
+protobuf==3.20.1
+opencv-python-headless==4.8.1.78
+addict==2.4.0
+yapf==0.32.0
+detectron2==0.6

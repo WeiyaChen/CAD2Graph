@@ -29,3 +29,6 @@
 *.pkl   binary
 *.zip   binary
 *.pdf   binary
+
+# A unified diff must preserve whitespace in the source it matches.
+scripts/sympoint/*.patch text eol=lf whitespace=-blank-at-eol

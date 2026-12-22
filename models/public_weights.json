@@ -1,0 +1,51 @@
+{
+  "format_version": 1,
+  "verified_on": "2026-11-13",
+  "weights": [
+    {
+      "name": "resnet34",
+      "path": "models/pretrained/VecFloorSeg/resnet34-torch.pth",
+      "url": "https://download.pytorch.org/models/resnet34-b627a593.pth",
+      "bytes": 87319819,
+      "sha256": "b627a593bcbe140c234610266fe4f8ae95ea42fc881d091c9b6052e6b1d0590f"
+    },
+    {
+      "name": "resnet50",
+      "path": "models/pretrained/VecFloorSeg/resnet50-torch.pth",
+      "url": "https://download.pytorch.org/models/resnet50-0676ba61.pth",
+      "bytes": 102530333,
+      "sha256": "0676ba61b6795bbe1773cffd859882e5e297624d384b6993f7c9e683e722fb8a"
+    },
+    {
+      "name": "resnet101",
+      "path": "models/pretrained/VecFloorSeg/resnet101-torch.pth",
+      "url": "https://download.pytorch.org/models/resnet101-63fe2227.pth",
+      "bytes": 178793939,
+      "sha256": "63fe2227b86e8f1f2063f43a75c84d195911b6a0eace650907dd3dc62dd49a0a"
+    },
+    {
+      "name": "vgg16_bn",
+      "path": "models/pretrained/VecFloorSeg/vgg16_bn-torch.pth",
+      "url": "https://download.pytorch.org/models/vgg16_bn-6c64b313.pth",
+      "bytes": 553507836,
+      "sha256": "6c64b3138f2f4fcb3bcc4cafde11619c4f440eb1631787e93a682fd88305888a"
+    },
+    {
+      "name": "sympoint_v2",
+      "path": "third_party/SymPointV2/spv2-rep/best.pth",
+      "url": "https://drive.google.com/file/d/1ZeWtgZJKD_yWmFNWwBOMN9_4-x-ZXUuS/view",
+      "download_url": "https://drive.usercontent.google.com/download?id=1ZeWtgZJKD_yWmFNWwBOMN9_4-x-ZXUuS&export=download&confirm=t",
+      "bytes": 141189013,
+      "sha256": "02b8898507f646fcf4779ec83f5514829d8845429f730bbdf3f60558bc3cc302",
+      "archive_member": "spv2-rep/best.pth",
+      "archive_bytes": 131131289,
+      "archive_sha256": "6889f3b73a283aed002cde1c99ddb543fafa9bf2cabe65c9ced2ea3daf00c364"
+    }
+  ],
+  "retained_private_checkpoint": {
+    "path": "models/selected/VecFloorSeg/best1.ckpt",
+    "bytes": 331856315,
+    "sha256": "dbb4d11873ece61c681e4fb8e96d17ed3b87f82f91ab6dcdecf5a7643267b5b7",
+    "reason": "Project-trained selected checkpoint; no verified public URL for these exact bytes."
+  }
+}
